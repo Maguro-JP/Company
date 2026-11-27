@@ -193,6 +193,8 @@ _ENGINE_LOCK = threading.Lock()   # llama.cpp は同時に1つしか動かせな
 
 def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
     try:
+        from . import gpu  # noqa: PLC0415
+        gpu.activate()  # GPU 版が入っていれば、読み込む前にそちらを先に見せる
         from llama_cpp import Llama  # noqa: PLC0415
     except ImportError as exc:
         raise ProviderError(

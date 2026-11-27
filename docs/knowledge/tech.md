@@ -49,3 +49,10 @@ AdaptiveAIStudio は手元に無く、登録（aas.config.json への書き込�
 Strata（Niko1221/Strata、MIT）は 125B の MoE 模型を、よく使う部分を GPU、全体を RAM、表を SSD に置いて家庭の機械で動かし、`http://127.0.0.1:8080/v1` に OpenAI 互換の口を出す。
 Company は同じ物を作らず、先に機械を見て（メモリ、GPU、エンジンの版）入る物だけを勧め、動いている Strata を見つけて選べるようにする。
 
+## 内蔵エンジンの GPU 版（2026-11-28）
+
+llama-cpp-python の CUDA 版の Windows の配布は 0.3.4（cu124）までで、CPU 版（0.3.19）より古い。GPU 版は実行時に cudart と cublas の DLL が要り、
+NVIDIA が PyPI に置いている部品（nvidia-cuda-runtime-cu12、nvidia-cublas-cu12）から取れる。CUDA のツールキットを入れさせる必要は無い。
+同梱の Python には pip が無いので、wheel を zip として自分で取り出し、置き場を sys.path の先頭と DLL の探し先に足してから llama_cpp を読み込む。
+1 回読み込んだあとは替えられないので、取り終えた回は CPU 版のまま動かし、次の起動から GPU 版にする。
+

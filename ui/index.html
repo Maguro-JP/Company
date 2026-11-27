@@ -406,6 +406,7 @@
       <div class="field"><span>この機械</span>
         <div class="small" id="hwLine">調べています…</div>
         <div class="small" id="hwHint"></div>
+        <div class="small ok" id="hwGpu"></div>
       </div>
       <div class="field" id="enginesField"><span>手元で動いているエンジン</span>
         <div class="small" id="enginesEmpty">Strata、Ollama、LM Studio、AdaptiveAIStudio が起動していれば、ここに出ます（URL を書く必要はありません）</div>
@@ -641,6 +642,9 @@
     try {
       const h = await api('/api/hardware');
       $('hwLine').textContent = h.summary;
+      const ge = h.gpu_engine || {};
+      $('hwGpu').textContent = ge.message || '';
+      if (ge.running) setTimeout(loadHardware, 3000);
       $('hwHint').textContent = h.recommended ? `この機械に入る中で一番大きい内蔵モデルは ${h.recommended} です` : '内蔵モデルはこの機械のメモリに入りません。手元のエンジン（Strata など）か、クラウドの AI を選んでください';
     } catch (e) { $('hwLine').textContent = ''; }
   };

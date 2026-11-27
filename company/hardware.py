@@ -66,6 +66,8 @@ def gpus() -> list[dict[str, Any]]:
 def engine_backend() -> str:
     """同梱の llama.cpp が GPU を使えるか（cuda | cpu | none）。"""
     try:
+        from . import gpu  # noqa: PLC0415
+        gpu.activate()  # GPU 版が入っていれば、読み込む前にそちらを先に見せる
         import llama_cpp  # noqa: PLC0415
     except ImportError:
         return "none"
@@ -92,7 +94,13 @@ def status(n_ctx: int = 8192) -> dict[str, Any]:
         "memory": mem, "gpus": g, "backend": backend,
         "cpu_count": os.cpu_count() or 0,
         "summary": summarize(mem, g, backend),
+        "gpu_engine": _gpu_engine(),
     }
+
+
+def _gpu_engine() -> dict[str, Any]:
+    from . import gpu  # noqa: PLC0415
+    return {**gpu.state(), "message": gpu.message()}
 
 
 def summarize(mem: dict[str, int], g: list[dict[str, Any]], backend: str) -> str:

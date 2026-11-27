@@ -126,6 +126,12 @@ jobs:
           if (@($cat | Where-Object { $null -eq $_.fit }).Count -gt 0) { throw "入る/入らないの付いていない模型がある" }
           $en = Invoke-RestMethod "$url/api/engines"
           "engines: " + (@($en.engines) | ForEach-Object { $_.id }) -join ","
+          # GPU 版の内蔵エンジン: ランナーに GPU は無いので取らない。取り先が生きていて大きさが合うことと、CPU 版のまま動くことを見る
+          $gp = Invoke-RestMethod "$url/api/gpu?check=true"
+          "gpu: supported=" + $gp.supported + " installed=" + $gp.installed + " active=" + $gp.active
+          $gp.sources | ForEach-Object { "gpu-source: " + $_.name + " ok=" + $_.ok + " " + $_.remote_bytes + " " + $_.error }
+          if (-not $gp.supported) { throw "この Windows で GPU 版が対象外になっている" }
+          if (@($gp.sources | Where-Object { -not $_.ok }).Count -gt 0) { throw "GPU 版の取り先が死んでいるか大きさが違う" }
           # 声で指示する: Windows の音声認識（System.Speech）が呼べるか。ランナーにはマイクが無いので、音の代わりに文を入れて認識の経路だけ通す
           $v = Invoke-RestMethod "$url/api/voice"
           "voice: " + ($v | ConvertTo-Json -Compress)

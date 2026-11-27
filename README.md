@@ -53,6 +53,8 @@ run.bat
 
 設定の「この機械」にメモリと GPU と内蔵エンジンの版（CPU か GPU）が出て、各模型に「入る / 入らない」と理由が付く（`company/hardware.py`）。入らない大きい模型は、手元で動いているエンジン（Strata、Ollama、LM Studio、AdaptiveAIStudio）を Company が見つけて「使う」1 回で選べる（`company/engines.py`）。Strata のように GPU と CPU に分けて動かすエンジンなら、内蔵エンジンに入らない模型も動く。
 
+NVIDIA の GPU がある機械では、内蔵エンジンの GPU 版（CUDA 12.4、約 840 MB）を起動時に裏で取り、次の起動から GPU で動かす。ボタンも設定も要らない。置き場は模型と同じ共有の場所（`C:\LLM\engines`）で、読み込めなければ CPU 版に戻る（`company/gpu.py`）。
+
 `data/models/` に自分で置いた `.gguf` も一覧に出る。
 ダウンロードは途中で切れても、もう一度「取得」を押すと続きから再開する。
 

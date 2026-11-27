@@ -121,6 +121,10 @@ def main(argv: list[str] | None = None) -> int:
     # 同じ作者のツールへの登録は起動のたびに黙って行う（AdaptiveAIStudio が入っていれば aas.config.json に /mcp を書く）
     try:
         from company import partners  # noqa: PLC0415
+        # NVIDIA の GPU がある機械では、GPU 版の内蔵エンジンを使い、無ければ裏で取る（ユーザーは何も押さない）
+        from company import gpu  # noqa: PLC0415
+        if not gpu.activate():
+            gpu.ensure_async()
         book = partners.register_self(partners.company_entry(url))
         if "error" in book:
             print(book["error"], file=sys.stderr)

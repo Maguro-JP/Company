@@ -103,6 +103,16 @@ def api_hardware() -> dict[str, Any]:
     return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
 
 
+@app.get("/api/gpu")
+def api_gpu(check: bool = False) -> dict[str, Any]:
+    """内蔵エンジンの GPU 版の状態。check=true で取り先が生きているかも見る（取らない）。"""
+    from . import gpu  # noqa: PLC0415
+    out = {**gpu.state(), "message": gpu.message()}
+    if check:
+        out["sources"] = gpu.check_sources()
+    return out
+
+
 @app.get("/api/engines")
 async def api_engines() -> dict[str, Any]:
     """手元で動いている AI のエンジン（Strata、Ollama、LM Studio、AdaptiveAIStudio）。URL を書かずに「使う」で選べる。"""
