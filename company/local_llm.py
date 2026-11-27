@@ -365,7 +365,7 @@ class BuiltinProvider:
 
     def complete(self, system, history, tools, temperature) -> Turn:
         if not self.path.exists():
-            raise ProviderError(f"モデルがまだダウンロードされていません: {self.model_id}。右パネルから取得してください。")
+            raise ProviderError(f"モデルがまだダウンロードされていません: {self.model_id}。「設定」から取得してください。")
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
         messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
         on_delta = getattr(self, "on_delta", None)

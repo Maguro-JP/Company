@@ -19,7 +19,7 @@ Windows のアプリウィンドウ（またはブラウザ）から操作する
 
 作業場を ProgramData に置くのは、利用者名が全角だと AppData の道で llama.cpp が模型を開けないため。
 環境変数 `COMPANY_HOME` で作業場を、`LLM_HOME` で模型の置き場を移せる（`company/paths.py`）。
-更新は右パネルの「更新を確かめる」から。新しい版の Setup.exe を取って開き、案内に沿って入れる（`company/updater.py`）。
+更新は「設定」の「このアプリ」の「更新を確かめる」から。新しい版の Setup.exe を取って開き、案内に沿って入れる（`company/updater.py`）。
 入れ方・置き場・更新・前の版からの移行は [docs/help/install.md](docs/help/install.md)。
 前の版（利用者ごとに入れていた v0.1.x）があれば、Setup.exe が作業場と記録と模型を新しい置き場へ移してから前の版を消す。
 
@@ -39,7 +39,7 @@ run.bat
 
 ### 内蔵モデル（既定）
 
-右パネルの一覧から「取得」を押すとアプリ内にダウンロードされ、以後はオフラインで動く。
+「設定」の「AI とモデル」の一覧から「取得」を押すとアプリ内にダウンロードされ、以後はオフラインで動く。
 推論は同梱の llama.cpp が行うので、Ollama などの別ソフトは要らない。
 
 | モデル | サイズ | 目安 |
@@ -59,7 +59,7 @@ run.bat
 ### 会社の形（親会社 → 子会社 → 部門 → 部署 → 課）
 
 `org.yaml` に会社の木を書く。親会社は Company（AI の役職が経営）、子会社はオーナーの各ツール、部門はツールの機能別、その下が機能・道具・作業用エージェント。課にツールの席（`seats`。`company/partners.py` の id）、役職（`roles`。agents の名前）、相手側の担当（`agents`）が付き、
-右パネルの「会社の形」に、課ごとのつながり（緑）と予定（○）が出る。`GET /api/org` で木とつながりを、`POST /api/org` で木の置き換えを行う
+「会社」の画面の「会社の形」に、課ごとのつながり（緑）と予定（○）が出る。`GET /api/org` で木とつながりを、`POST /api/org` で木の置き換えを行う
 （無い席、無い役職、二重の席は保存しない）。ツールが増えたら課を 1 行足し、`partners.py` の席の `planned` を外すだけでつながる。
 部門と課の一覧は [docs/knowledge/creative-series.md](docs/knowledge/creative-series.md)。
 
@@ -67,9 +67,9 @@ run.bat
 
 ### 同じ作者のツールと連携する
 
-Company はオマケではない。既製品のソフトやユーザーの自作ツールも、MCP・HTTP・ファイルの口があれば `data/partners.json` に書くだけで子会社として AI から使える。自社製品は当たり前に使えるというだけで、抱き合わせにしない。売りは Company にしか無い機能（検品、セキュリティ、法令遵守。会社の形の親会社直下の 3 部門）。
+Company はオマケではない。既製品のソフトやユーザーの自作ツールも、MCP・HTTP・ファイルの口があれば 作業場の data の中の `partners.json` に書くだけで子会社として AI から使える。自社製品は当たり前に使えるというだけで、抱き合わせにしない。売りは Company にしか無い機能（検品、セキュリティ、法令遵守。会社の形の親会社直下の 3 部門）。
 各ツールは AI のために作り、同時に人が当たり前に使えるように作る（口と画面の両方が一級。人が使いやすい物は AI も使いやすい）。Company は AI 特化の層で、Company の `/mcp` を 1 つ繋ぐと、つながっている全ツールの道具が `<相手>__<道具>` で出る（AI 側はツールごとの設定を持たない）。
-右パネルの「連携しているツール」に、同じ作者のツールが並ぶ（`company/partners.py`）。
+「会社」の画面の「連携しているツール」に、同じ作者のツールが並ぶ（`company/partners.py`）。
 緑はつながっていて、MCP の口を持つ相手の道具は役職の AI がそのまま使える（名前は `<相手>__<道具>`。例: `netvision__list_devices`）。
 相手の中身には触らず、相手が公開している口だけを使う。境界で責任を分け、台帳は NetVision、絵は CharacterDesigner、
 画面での AI 作業は AdaptiveAIStudio、スキルは Ciel に任せる。
@@ -83,7 +83,7 @@ Company はオマケではない。既製品のソフトやユーザーの自作
 | 部署の席（予定） | 席だけ | ビジュアル・映像・音響・ボイス・3D・情報システムの部署ごとの席。ツールができたら口を足す（docs/knowledge/creative-series.md） |
 
 自社のツールは共有の登録簿（Windows は `%ProgramData%\Maguro\services.json`、環境変数 `MAGURO_SERVICES` で移せる）に起動時に自分の口を書き、Company はそこから他のツールを読む。Company 自身も `company` として `/mcp` を書く。この決まりに従うツールは、設定なしで Company の画面と /mcp に現れる。
-置き場が違うとき、非公開のツールを足すときは、作業場の `data/partners.json` に `{"id", "name", "about", "http", "mcp", "files"}` の形で書く
+置き場が違うとき、非公開のツールを足すときは、作業場の data の中の `partners.json` に `{"id", "name", "about", "http", "mcp", "files"}` の形で書く
 （`POST /api/partners` でも書ける）。public のリポジトリなので、非公開のツールの名前はコードに書かない。
 
 ### AdaptiveAIStudio と連携する
@@ -97,7 +97,7 @@ AAS の画面から会社の役職を起こせる。逆に、会社のプロバ�
 
 両方向で使える。
 
-**アプリから AI Studio のモデルを使う。** 右パネルでプロバイダを「Google AI Studio（Gemini）」にし、
+**アプリから AI Studio のモデルを使う。** 「設定」でプロバイダを「Google AI Studio（Gemini）」にし、
 [aistudio.google.com/apikey](https://aistudio.google.com/apikey) で発行したキーを入れる（環境変数 `GEMINI_API_KEY` でも可）。
 「↻」でモデル一覧が出る。Gemini のネイティブ function calling で会社のツールを呼ぶ。
 
@@ -117,8 +117,8 @@ Gemini には会社の操作関数（`start_cycle` / `start_role` / `get_run` / 
 
 ### ほかの AI を使う
 
-右パネルのプロバイダは、内蔵・AdaptiveAIStudio・Google AI Studio・Anthropic のほかに、OpenAI 互換の口を持つサービスを一覧で選べる。
-鍵は右パネルに入れるか、環境変数に置く（画面には「鍵あり」と出る。値は画面に出ない）。
+「設定」のプロバイダは、内蔵・AdaptiveAIStudio・Google AI Studio・Anthropic のほかに、OpenAI 互換の口を持つサービスを一覧で選べる。
+鍵は「設定」に入れるか、環境変数に置く（画面には「鍵あり」と出る。値は画面に出ない）。
 
 | プロバイダ | 環境変数 | 備考 |
 |---|---|---|
@@ -140,7 +140,7 @@ Gemini には会社の操作関数（`start_cycle` / `start_role` / `get_run` / 
 
 ### 役職ごとに別の AI を使う
 
-右パネルの「役職ごとの AI」で、役職ごとにプロバイダとモデルを選べる。空なら全体の設定に従う。
+「設定」の「役職ごとの AI」で、役職ごとにプロバイダとモデルを選べる。空なら全体の設定に従う。
 例えば CEO だけ Anthropic、実装担当は内蔵モデル、という分け方ができる。実行の実績（data/runs.csv）には役職ごとに実際に使ったプロバイダとモデルが残る。
 
 ## 画面の使い方
@@ -241,3 +241,5 @@ cd product && python -m unittest discover -s tests  # プロダクト
 
 - Windows 実機での起動確認（Actions の Windows ランナーでは見る。手元の機械はオーナー作業）
 - 停止条件の自動化（憲章 4 節）
+
+会社の憲章（役職の AI が守る決まりと止まる条件）は [docs/charter.md](docs/charter.md)。

@@ -34,7 +34,7 @@ def _request(method: str, path: str, api_key: str, payload: dict | None = None,
         except Exception:
             msg = body[:400]
         if exc.code in (400, 401, 403) and "API key" in msg:
-            raise ProviderError("AI Studio の API キーが無効です。https://aistudio.google.com/apikey で発行したキーを右パネルに入れてください。") from exc
+            raise ProviderError("AI Studio の API キーが無効です。https://aistudio.google.com/apikey で発行したキーを「設定」に入れてください。") from exc
         raise http_error(url, exc.code, msg) from exc
     except urllib.error.URLError as exc:
         raise ProviderError(f"Gemini API に接続できません: {explain_network_error(exc.reason)}", "unavailable") from exc
@@ -58,7 +58,7 @@ class GeminiProvider:
 
     def __init__(self, model: str, api_key: str, base_url: str = BASE_URL):
         if not api_key:
-            raise ProviderError("AI Studio の API キーが設定されていません。右パネルに入れてください。")
+            raise ProviderError("AI Studio の API キーが設定されていません。「設定」に入れてください。")
         self.model = model.removeprefix("models/")
         self.api_key = api_key
         self.base_url = base_url
