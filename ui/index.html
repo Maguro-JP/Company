@@ -235,6 +235,9 @@
   .puppet:hover .body, .puppet:hover .head { animation-duration: 1.2s; }
   @keyframes pbody { 0%, 100% { transform: scale(1, 1) rotate(0deg); } 50% { transform: scale(1.012, 1.025) rotate(.6deg); } }
   @keyframes phead { 0%, 100% { transform: translateY(0) rotate(var(--look)); } 30% { transform: translateY(-1.2px) rotate(calc(var(--look) + 2.4deg)); } 70% { transform: translateY(.6px) rotate(calc(var(--look) - 1.8deg)); } }
+  /* 処理を軽くしたいときの切り替え（設定の「詳しい設定」）。既定はどちらも ON */
+  body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation: none !important; transition: none !important; }
+  body.no-chara .stage, body.no-chara .puppet, body.no-chara .nav .ava, body.no-chara .chara .art { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } }
 
   .partners-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
@@ -493,6 +496,10 @@
         <input type="number" id="gpuLayers" min="-1" max="200" value="-1">
         <span class="small">-1 = 全部（GPU 版のときだけ効く）。CPU 版では無視される。今の版は「この機械」の行に出る</span>
       </label>
+      <label class="field"><span><input type="checkbox" id="uiAnimation" checked> アニメーション</span>
+        <span class="small">社員の揺れ・跳ね・点滅。切ると動きが止まり、処理が軽くなる</span></label>
+      <label class="field"><span><input type="checkbox" id="uiCharacters" checked> キャラクター</span>
+        <span class="small">社員の絵。切ると絵を出さず、名前と状態だけの軽い表示になる</span></label>
       <label class="field"><span>Temperature <b id="tempVal">0.2</b></span><input type="range" id="temperature" min="0" max="1" step="0.05" value="0.2"></label>
       <label class="field"><span>最大ターン数</span><input type="number" id="maxTurns" min="1" max="500" value="60"></label>
       <label class="field"><span>トークン上限（1 役職の実行あたり）</span><input type="number" id="maxTokens" min="0" step="1000" value="0"><span class="small">入力＋出力の合計。0 = 無制限。クラウドで放置して回すときの費用の歯止め</span></label>
@@ -614,7 +621,7 @@
   });
 
   // ---------- 設定 ----------
-  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn'];
+  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn', 'uiAnimation', 'uiCharacters'];
   const readSettings = () => ({
     provider: $('provider').value, base_url: $('baseUrl').value, api_key: $('apiKey').value,
     model: $('model').value, temperature: parseFloat($('temperature').value), max_turns: parseInt($('maxTurns').value || '60', 10),
@@ -622,6 +629,7 @@
     max_tokens_per_run: parseInt($('maxTokens').value || '0', 10),
     roles: readRoleAssignments(),
     webhook_url: $('webhookUrl').value.trim(), notify_on: $('notifyOn').value,
+    ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked,
   });
   const readRoleAssignments = () => {
     const out = {};
@@ -650,7 +658,14 @@
     const label = (providerInfo(s.provider).label || s.provider || '').split('（')[0];
     return `${label} · ${s.model}${String(s.model).includes('0.5b') ? '（動作確認用。指示を守らせるなら 3B 以上）' : ''}`;
   };
+  const applyLook = (s) => {
+    const anim = s.ui_animation !== false, chara = s.ui_characters !== false;  // 既定は ON
+    $('uiAnimation').checked = anim; $('uiCharacters').checked = chara;
+    document.body.classList.toggle('no-anim', !anim);
+    document.body.classList.toggle('no-chara', !chara);
+  };
   const applySettings = (s) => {
+    applyLook(s);
     $('provider').value = s.provider || 'builtin';
     $('baseUrl').value = s.base_url || ''; $('apiKey').value = s.api_key || '';
     $('temperature').value = s.temperature ?? 0.2; $('tempVal').textContent = $('temperature').value;
@@ -683,7 +698,7 @@
       applySettings(state.settings);
     }, 300);
   };
-  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
+  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
   $('provider').addEventListener('change', () => {
     toggleProviderFields();
     const p = $('provider').value;
@@ -1163,6 +1178,7 @@
   const puppet = (src) => { const d = (Math.random() * -5).toFixed(2); const a = esc(src); return `<span class="puppet" style="--d:${d}s"><img class="legs" src="${a}" alt=""><img class="body" src="${a}" alt=""><img class="head" src="${a}" alt=""></span>`; };
   // 頭の傾きをマウスに付いてこさせる（近い社員ほどこちらを向く）
   document.addEventListener('pointermove', (e) => {
+    if (document.body.classList.contains('no-anim') || document.body.classList.contains('no-chara')) return;  // 切ったら計算もしない
     document.querySelectorAll('.puppet').forEach((p) => {
       const r = p.getBoundingClientRect(); if (!r.width) return;
       const dx = (e.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(e.clientY - r.top) + 200);

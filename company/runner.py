@@ -36,6 +36,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "roles": {},         # 役職ごとの上書き {"ceo": {"provider": "...", "model": "...", "api_key": "..."}}
     "webhook_url": "",         # Slack / Discord の incoming webhook。空なら知らせない
     "notify_on": "always",     # always | error
+    "ui_animation": True,      # 動き。重い機械では切れる
+    "ui_characters": True,     # 社員の絵。切ると名前だけの軽い表示
     "context": 8192,     # 内蔵エンジンのコンテキスト長
     "gpu_layers": -1,    # 内蔵エンジン。-1 = GPU があれば全部載せる
 }

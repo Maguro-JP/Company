@@ -65,6 +65,8 @@ class SettingsPatch(BaseModel):
     roles: dict[str, dict[str, Any]] | None = None
     webhook_url: str | None = None
     notify_on: str | None = None
+    ui_animation: bool | None = None   # 動き（社員の揺れ、跳ね、点滅）。重い機械では切れる
+    ui_characters: bool | None = None  # 社員の絵そのもの。切ると名前だけの軽い表示になる
     context: int | None = None
     gpu_layers: int | None = None
 
