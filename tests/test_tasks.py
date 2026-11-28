@@ -1,0 +1,53 @@
+"""タスクの帳簿: 積む、並べる、変える、消す、ランが終わったら完了にする、MCP から触れる。"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from company import controls, mcp_http, tasks  # noqa: E402
+
+
+class TasksTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "tasks.json"
+        self.patch = mock.patch.object(tasks, "TASKS_PATH", self.path)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def test_add_list_update_remove(self):
+        a = tasks.add("あとでやる", priority=3)
+        b = tasks.add("急ぎ", role="cfo", priority=1)
+        self.assertEqual([r["id"] for r in tasks.listing()], [b["id"], a["id"]])
+        self.assertEqual(tasks.next_todo()["id"], b["id"])
+        tasks.update(b["id"], status="doing")
+        self.assertEqual(tasks.next_todo()["id"], a["id"])
+        self.assertIn("error", tasks.update(a["id"], status="nope"))
+        self.assertIn("error", tasks.add("  "))
+        tasks.remove(a["id"])
+        self.assertEqual(len(tasks.listing()), 1)
+
+    def test_sync_marks_finished_runs(self):
+        t = tasks.add("調べる")
+        tasks.update(t["id"], status="doing", run_id="r1")
+        run = mock.Mock(status="done")
+        run.final_texts.return_value = [{"text": "調べました"}]
+        self.assertEqual(tasks.sync({"r1": run}), 1)
+        row = tasks.listing()[0]
+        self.assertEqual((row["status"], row["result"]), ("done", "調べました"))
+
+    def test_mcp_tools(self):
+        names = [f["name"] for f in controls.FUNCTIONS]
+        for n in ("task_list", "task_add", "task_update", "task_remove"):
+            self.assertIn(n, names)
+        out = mcp_http.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": "task_add", "arguments": {"title": "MCP から"}}})
+        self.assertFalse(out["result"]["isError"])
+        self.assertEqual(controls.dispatch("task_list", {})["tasks"][0]["by"], "mcp")
+
+
+if __name__ == "__main__":
+    unittest.main()

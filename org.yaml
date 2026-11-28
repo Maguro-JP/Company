@@ -15,6 +15,7 @@ children:
   # Company にしか無い機能（売り）。子会社のツールに組み込まず、親会社が一か所で持つ
   - name: "検品部門"
     kind: division
+    staff_id: inspection
     about: "出来た物を数字で見て通す・戻す。絵、文、コード、帳票"
     children:
       - name: "検品部"
@@ -24,6 +25,7 @@ children:
           - { name: "成果物検品課", kind: section, about: "絵・文・帳票の崩れを数字で見る（相手の検品の口があればそれを使う）" }
   - name: "セキュリティ部門"
     kind: division
+    staff_id: security
     about: "鍵の混入、脆弱性、外へ出る通信"
     children:
       - name: "保安部"
@@ -34,6 +36,7 @@ children:
           - { name: "通信記録課", kind: section, about: "外へ出る通信と呼んだ口の記録" }
   - name: "法務部門"
     kind: division
+    staff_id: legal
     about: "法令遵守と、法人として気にすべきこと"
     children:
       - name: "法務部"
@@ -42,6 +45,25 @@ children:
           - { name: "個人情報課", kind: section, about: "個人情報の扱いと公開範囲（public に出す前の検査）" }
           - { name: "著作権課", kind: section, about: "絵・音・文の出所と利用の可否" }
           - { name: "取引記録課", kind: section, about: "取引・判断の記録と監査の跡（data/decisions）" }
+  # 作る人の部署。各子会社のツールを使って、絵・動き・曲・文・声・立体を作る（ツールの席ではなく、作る人の席）
+  - name: "クリエイター部門"
+    kind: division
+    staff_id: creators
+    about: "絵・動き・曲・文・声・立体を作る人の部署。子会社のツール（AtelIer、映像、音楽、ボイス、3DDesigner）を使って成果物を出す"
+    children:
+      - name: "ビジュアル制作部"
+        kind: department
+        children:
+          - { name: "イラスト課", kind: section, about: "キャラクターと一枚絵（AtelIer、CharacterDesigner を使う）" }
+          - { name: "アニメーション課", kind: section, about: "動き、コマ、モーション（映像、3DDesigner を使う）" }
+          - { name: "3D 造形課", kind: section, about: "立体のモデル、リグ、書き出し（3DDesigner を使う）" }
+      - name: "サウンド・ことば制作部"
+        kind: department
+        children:
+          - { name: "作曲課", kind: section, about: "曲、BGM、効果音（音楽のツールを使う）" }
+          - { name: "シナリオ課", kind: section, about: "台本、設定、文章" }
+          - { name: "声の課", kind: section, about: "台詞の読み上げと声の演技（ボイスのツールを使う）" }
+
   # 社内に採用したツール。子会社ではなく親会社の部署として、アイデア・提案・新しい情報を会社に入れる
   - name: "企画部門"
     kind: division
@@ -128,7 +150,7 @@ children:
               - name: "デザイン部"
                 kind: department
                 children:
-                  - { name: "設定画課", kind: section, about: "設定画、色指定、三面図", seats: [characterdesigner, character_design] }
+                  - { name: "設定画課", kind: section, about: "設定画、色指定、三面図", seats: [characterdesigner, character_design], agents: ["キャラデザ担当"] }
                   - { name: "スプライト課", kind: section, about: "歩き・待機のコマ", seats: [sprite] }
       - name: "3DDesigner"
         kind: company
@@ -141,7 +163,7 @@ children:
               - name: "造形部"
                 kind: department
                 children:
-                  - { name: "モデリング課", kind: section, about: "輪郭・4 方向の絵から 3D のメッシュ", seats: [3ddesigner, model3d] }
+                  - { name: "モデリング課", kind: section, about: "輪郭・4 方向の絵から 3D のメッシュ", seats: [3ddesigner, model3d], agents: ["造形担当"] }
                   - { name: "質感課", kind: section, about: "テクスチャ、マテリアル、色", seats: [texture] }
           - name: "アニメーション部門"
             kind: division
@@ -161,6 +183,7 @@ children:
                   - { name: "レンダリング課", kind: section, about: "静止画と動画のレンダリング", seats: [render3d] }
       - name: "FashionDesigner"
         kind: company
+        staff_id: fashiondesigner
         about: "AtelIer の拡張。服の形を輪郭で作り、3DDesigner に渡す"
         children:
           - name: "服飾部門"
@@ -169,9 +192,10 @@ children:
               - name: "服飾部"
                 kind: department
                 children:
-                  - { name: "型紙課", kind: section, about: "輪郭の形と寸法", seats: [fashiondesigner] }
+                  - { name: "型紙課", kind: section, about: "輪郭の形と寸法", seats: [fashiondesigner], agents: ["型紙担当"] }
       - name: "VirtualDesigner"
         kind: company
+        staff_id: virtualdesigner
         about: "AtelIer の拡張。アバター・空間・道具をパーツと色で作る"
         children:
           - name: "バーチャル部門"
@@ -180,9 +204,10 @@ children:
               - name: "バーチャル部"
                 kind: department
                 children:
-                  - { name: "アバター課", kind: section, about: "アバター・空間・道具", seats: [virtualdesigner] }
+                  - { name: "アバター課", kind: section, about: "アバター・空間・道具", seats: [virtualdesigner], agents: ["アバター担当"] }
       - name: "LogoDesigner"
         kind: company
+        staff_id: logodesigner
         about: "AtelIer の拡張。ブランド名と形・色からロゴを作る"
         children:
           - name: "ブランド部門"
@@ -191,9 +216,10 @@ children:
               - name: "ロゴ部"
                 kind: department
                 children:
-                  - { name: "ロゴ課", kind: section, about: "ロゴ、タグライン", seats: [logodesigner] }
+                  - { name: "ロゴ課", kind: section, about: "ロゴ、タグライン", seats: [logodesigner], agents: ["ロゴ担当"] }
       - name: "EmblemDesigner"
         kind: company
+        staff_id: emblemdesigner
         about: "AtelIer の拡張。名前とモットーから紋章（エンブレム）を作る"
         children:
           - name: "ブランド部門"
@@ -202,9 +228,10 @@ children:
               - name: "紋章部"
                 kind: department
                 children:
-                  - { name: "紋章課", kind: section, about: "盾・クレスト・バッジの紋章", seats: [emblemdesigner] }
+                  - { name: "紋章課", kind: section, about: "盾・クレスト・バッジの紋章", seats: [emblemdesigner], agents: ["紋章担当"] }
       - name: "StampMaker"
         kind: company
+        staff_id: stampmaker
         about: "AtelIer の拡張。名前と形から印影（はんこ）を作る"
         children:
           - name: "ブランド部門"
@@ -213,7 +240,7 @@ children:
               - name: "印章部"
                 kind: department
                 children:
-                  - { name: "印影課", kind: section, about: "認印・丸印・角印", seats: [stampmaker] }
+                  - { name: "印影課", kind: section, about: "認印・丸印・角印", seats: [stampmaker], agents: ["印影担当"] }
 
   - name: "NetVision"
     kind: company

@@ -150,7 +150,7 @@ class CompanyFromGeminiTest(unittest.TestCase):
     def test_function_declarations_are_served(self):
         decl = self.client.get("/api/gemini/functions").json()
         names = {f["name"] for f in decl["tools"][0]["functionDeclarations"]}
-        self.assertEqual(names, {"list_roles", "start_cycle", "start_role", "get_run", "stop_run", "read_file"})
+        self.assertEqual(names, {"list_roles", "start_cycle", "start_role", "get_run", "stop_run", "read_file", "task_list", "task_add", "task_update", "task_remove"})
 
     def test_list_roles_and_read_file(self):
         r = self.client.post("/api/gemini/call", json={"name": "list_roles"}).json()

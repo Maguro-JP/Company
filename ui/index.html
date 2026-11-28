@@ -225,6 +225,18 @@
   .staffrow { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 6px 24px; }
   .staffrow .st { text-align: center; font-size: 11px; color: var(--muted); }
   .staffrow .st img { height: 96px; display: block; margin: 0 auto 2px; filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); }
+  /* Live2D のように動かす社員の絵。同じ絵を頭・体・脚の 3 枚に切り、重ねて別々に揺らす（呼吸、頭の傾き、体の揺れ）。
+     重なりを持たせて切るので、傾けても継ぎ目が開かない。頭の傾きはマウスの位置にも付いてくる（--look） */
+  .puppet { position: relative; display: block; margin: 0 auto 2px; height: 96px; --look: 0deg; filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); }
+  .puppet img { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: contain; }
+  .puppet .legs { clip-path: inset(58% 0 0 0); }
+  .puppet .body { clip-path: inset(24% 0 38% 0); transform-origin: 50% 70%; animation: pbody 4.2s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .puppet .head { clip-path: inset(0 0 70% 0); transform-origin: 50% 30%; transform: rotate(var(--look)); animation: phead 5.4s ease-in-out infinite; animation-delay: var(--d, 0s); transition: rotate .4s; }
+  .puppet:hover .body, .puppet:hover .head { animation-duration: 1.2s; }
+  @keyframes pbody { 0%, 100% { transform: scale(1, 1) rotate(0deg); } 50% { transform: scale(1.012, 1.025) rotate(.6deg); } }
+  @keyframes phead { 0%, 100% { transform: translateY(0) rotate(var(--look)); } 30% { transform: translateY(-1.2px) rotate(calc(var(--look) + 2.4deg)); } 70% { transform: translateY(.6px) rotate(calc(var(--look) - 1.8deg)); } }
+  @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } }
+
   .partners-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
 
   /* ---------- 小さい窓 ---------- */
@@ -313,6 +325,7 @@
         <div class="row">
           <span class="hint" id="targetHint">対象: 未選択</span>
           <span class="spacer"></span>
+          <button class="btn" id="workBtn" title="社員の今日の働きぶり。押すと休業と出勤を切り替えます">🏢 <span id="workState">出社前</span></button>
           <button class="btn" id="ideaBtn" title="企画部門に案を出させ、選んだ案を指示にする">💡 案</button>
           <button class="btn" id="micBtn" title="声で指示する。もう一度押すか、黙ると止まる。最後に「実行」と言うとそのまま実行する">🎤 声で</button>
           <button class="btn danger" id="stopBtn" style="display:none">停止</button>
@@ -368,6 +381,20 @@
 <!-- 会社 -->
 <div class="view" id="view-company">
   <div class="company-wrap">
+    <section id="tasksPanel" style="margin-bottom:20px">
+      <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
+        <h2 style="margin:0;font-size:16px;font-weight:600">タスク</h2>
+        <span class="small" id="tasksSummary"></span>
+      </div>
+      <form id="taskForm" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <input id="taskTitle" placeholder="やることを書いて Enter（勤務中の社員が拾います）" style="flex:1;min-width:200px;width:auto">
+        <select id="taskRole" title="担当" style="width:auto"></select>
+        <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
+        <button class="btn primary" type="submit">積む</button>
+      </form>
+      <div class="small muted" id="tasksEmpty">まだタスクがありません。やってほしいことを書いて「積む」を押すと、勤務中の社員が優先度の順に拾います。</div>
+      <div id="tasksList"></div>
+    </section>
     <section id="ideasPanel" style="margin-bottom:20px">
       <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
         <h2 style="margin:0;font-size:16px;font-weight:600">アイデアと提案（企画部門）</h2>
@@ -1018,10 +1045,69 @@
       toast('案を指示の欄に入れました。「実行」で役職が動きます');
     }
   });
+  async function workday(post) {
+    try {
+      const r = await fetch('/api/workday', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {});
+      const w = await r.json();
+      $('workState').textContent = w.state;
+      $('workBtn').title = `勤務 ${w.hours}。押すと${w.enabled ? '休業' : '出勤'}にします。\n` + (w.log || []).join('\n');
+      $('workBtn').dataset.enabled = w.enabled ? '1' : '';
+    } catch (e) { /* 画面だけの表示なので、取れなければ前の表示のまま */ }
+  }
+  $('workBtn').addEventListener('click', () => workday({enabled: !$('workBtn').dataset.enabled}));
+  workday(); setInterval(workday, 30000);
+  const PRI = {1: '急ぎ', 2: 'ふつう', 3: 'あとで'};
+  async function loadTasks() {
+    let d;
+    try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
+    const sel = $('taskRole');
+    if (!sel.options.length) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    const list = $('tasksList'); list.innerHTML = '';
+    $('tasksEmpty').style.display = d.tasks.length ? 'none' : '';
+    const n = s => d.tasks.filter(t => t.status === s).length;
+    $('tasksSummary').textContent = d.tasks.length ? `未着手 ${n('todo')}・作業中 ${n('doing')}・完了 ${n('done')}` : '';
+    for (const t of d.tasks) {
+      const row = document.createElement('div');
+      row.className = 'card'; row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 10px;margin-bottom:4px';
+      const done = t.status === 'done';
+      const box = document.createElement('input'); box.type = 'checkbox'; box.checked = done;
+      box.title = done ? '未着手に戻す' : '完了にする';
+      box.onchange = () => taskPost(t.id, {status: box.checked ? 'done' : 'todo'});
+      const txt = document.createElement('div'); txt.style.flex = '1';
+      txt.innerHTML = `<div style="${done ? 'text-decoration:line-through;opacity:.6' : ''}"></div><div class="small muted"></div>`;
+      txt.firstChild.textContent = t.title;
+      txt.lastChild.textContent = `${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
+      const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '消す';
+      del.onclick = () => taskPost(t.id, {remove: true});
+      row.append(box, txt, del); list.append(row);
+    }
+  }
+  async function taskPost(id, body) {
+    await fetch('/api/tasks/' + id, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    loadTasks();
+  }
+  $('taskForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const title = $('taskTitle').value.trim(); if (!title) return;
+    await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({title, role: $('taskRole').value, priority: +$('taskPri').value})});
+    $('taskTitle').value = ''; loadTasks();
+  });
+  loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 
   // ---------- 会社の形 ----------
-  let staffByCompany = {};
+  let staffByCompany = {}; let staffByAgent = {};
+  // 社員の絵を Live2D のように動く形で出す。揺れの始まりを人ごとにずらし、同じ動きに揃わないようにする
+  const puppet = (src) => { const d = (Math.random() * -5).toFixed(2); const a = esc(src); return `<span class="puppet" style="--d:${d}s"><img class="legs" src="${a}" alt=""><img class="body" src="${a}" alt=""><img class="head" src="${a}" alt=""></span>`; };
+  // 頭の傾きをマウスに付いてこさせる（近い社員ほどこちらを向く）
+  document.addEventListener('pointermove', (e) => {
+    document.querySelectorAll('.puppet').forEach((p) => {
+      const r = p.getBoundingClientRect(); if (!r.width) return;
+      const dx = (e.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(e.clientY - r.top) + 200);
+      p.style.setProperty('--look', `${Math.max(-6, Math.min(6, dx * 6)).toFixed(1)}deg`);
+    });
+  }, { passive: true });
   const orgNode = (n, depth) => {
     const det = document.createElement('details');
     det.open = depth < 2 && n.kind !== 'division';
@@ -1031,14 +1117,15 @@
     const repo = n.repo ? `<div class="about">${esc(n.repo)}${n.private ? '（非公開）' : ''}${n.pushed_at ? `　最終 push ${esc(String(n.pushed_at).slice(0, 10))}` : ''}</div>` : '';
     det.innerHTML = `<summary title="${esc(n.about || '')}"><span class="kind">${esc(n.label)}</span><b>${esc(n.name)}</b>${roles}${st}${n.about ? `<div class="about">${esc(n.about)}</div>` : ''}${repo}</summary>${seats}`;
     if (n.total && n.total === n.planned) det.classList.add('planned-only');
-    const staff = staffByCompany[n.staff_id || ''] || [];
-    if (staff.length) { const row = document.createElement('div'); row.className = 'staffrow'; row.innerHTML = staff.map((s) => `<div class="st" title="${esc(s.role)}"><img src="${esc(s.art)}" alt=""><div>${esc(s.name)}</div><div class="small">${esc(s.role)}</div></div>`).join(''); det.appendChild(row); }
+    // 子会社の社員に加えて、課に付いている作業用エージェント（サブエージェント）の社員も並べる
+    const staff = [...(staffByCompany[n.staff_id || ''] || []), ...(n.agents || []).map((a) => staffByAgent[a]).filter(Boolean)];
+    if (staff.length) { const row = document.createElement('div'); row.className = 'staffrow'; row.innerHTML = staff.map((s) => `<div class="st" title="${esc(s.role)}">${puppet(s.art)}<div>${esc(s.name)}</div><div class="small">${esc(s.role)}</div></div>`).join(''); det.appendChild(row); }
     for (const c of n.children || []) det.appendChild(orgNode(c, depth + 1));
     return det;
   };
   const loadOrg = async () => {
     try {
-      try { const st = await api('/api/staff'); staffByCompany = {}; for (const s of st.staff) (staffByCompany[s.company] ||= []).push(s); } catch (e) { staffByCompany = {}; }
+      try { const st = await api('/api/staff'); staffByCompany = {}; staffByAgent = {}; for (const s of st.staff) { if (s.agent) staffByAgent[s.agent] = s; else (staffByCompany[s.company] ||= []).push(s); } } catch (e) { staffByCompany = {}; }
       const r = await api('/api/org');
       const box = $('org'); box.innerHTML = '';
       if (r.errors && r.errors.length) { const e = document.createElement('div'); e.className = 'note err'; e.textContent = r.errors.join('；'); box.appendChild(e); }
