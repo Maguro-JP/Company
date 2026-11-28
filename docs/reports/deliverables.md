@@ -30,3 +30,4 @@
 | 24 | アイデアと提案を出す機能 | 「案を出す」で 5 件ほどの案が並ぶ。IDEAMAN がつながれば溜まった案を先に、無ければ会社の状態からの提案と材料の掛け合わせの着想。同じ案は二度出ない。👍/👎 で評価し、IDEAMAN の案は評価を返す。「指示にする」で役職への指示の欄に入る | 完成 | company/ideas.py、/api/ideas、tests/test_ideas.py（5 件）。画面の写しで確認。本物の IDEAMAN では未確認 | 2026-11-29 |
 | 25 | 社員の絵をそろえ、Live2D のように動かす | 課の作業用エージェント 7 人、社内の部門（検品・セキュリティ・法務）と Designer 系の子会社の一般社員 8 人、新しいクリエイター部門の 6 人（イラスト、アニメーション、3D、作曲、シナリオ、声）に、役職と同じ描き方の絵があり、会社の画面に並ぶ。絵は頭・体・脚を別々に揺らし、頭がマウスの方を向く | 完成 | ui/staff（30 人）、org.yaml、tests/test_org.py。会社の画面の写しで確認。動きは写しでは止まって見える | 2026-11-29 |
 | 26 | Designer 系の各社にも作業用エージェントの社員 | AtelIer の下の 7 社（CharacterDesigner、3DDesigner、FashionDesigner、VirtualDesigner、LogoDesigner、EmblemDesigner、StampMaker）の主な課に作業用エージェントがいて、同じ描き方の絵が会社の画面に並び、Live2D のように動く | 完成 | org.yaml、ui/staff（37 人）、tests/test_org.py の AgentStaffTest | 2026-11-29 |
+| 27 | 社員が人のように働く一日 | オーナーが押さなくても、勤務時間に出社し、朝会（review）、採用された案、案探し、作る仕事（build）の順に自分で選び、終えたら休憩し、時間で退社する。画面の 🏢 に今の様子が出て、押すと休業と出勤を切り替えられる。test_workday が通る | 作業中 |  |  |

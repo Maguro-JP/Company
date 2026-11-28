@@ -1,0 +1,144 @@
+"""社員が人のように働く一日。
+
+オーナーがボタンを押さなくても、会社は出社し、朝会で状況を見て、自分で仕事を選び、終えたら休み、
+時間になれば退社する。動かすのは AI だが、決まった手順を走らせる道具ではなく、
+仕事を見つけて片付ける働き手として振る舞わせるためのもの。
+"""
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime, timedelta
+from typing import Any, Callable
+
+from . import ideas, runner
+
+START_HOUR = 9
+END_HOUR = 18
+REST_MINUTES = 30
+FIRST_DELAY = 600  # 起動直後はオーナーの操作を先に受ける
+
+
+class Day:
+    def __init__(self) -> None:
+        self.date = ""
+        self.morning_done = False
+        self.ideas_done = False
+        self.jobs: list[dict[str, Any]] = []
+        self.rest_until: datetime | None = None
+        self.state = "出社前"
+        self.run_id: str | None = None
+
+    def reset(self, today: str) -> None:
+        if self.date != today:
+            self.__init__()
+            self.date = today
+
+
+def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
+             start: int = START_HOUR, end: int = END_HOUR) -> dict[str, Any] | None:
+    """今やる仕事を 1 つ選ぶ。人の一日と同じ順にする: 朝会、頼まれた仕事、自分で見つけた仕事。"""
+    day.reset(now.date().isoformat())
+    if now.hour < start:
+        day.state = "出社前"
+        return None
+    if now.hour >= end:
+        day.state = "退社しました"
+        return None
+    if busy:
+        return None
+    if day.rest_until and now < day.rest_until:
+        day.state = f"休憩中（{day.rest_until:%H:%M} に戻ります）"
+        return None
+    if not day.morning_done:
+        return {"kind": "cycle", "target": "review", "label": "朝会で進み具合と数字を見ています", "mark": "morning"}
+    if adopted:
+        row = adopted[0]
+        return {"kind": "idea", "target": row.get("role") or "ceo", "id": row["id"],
+                "label": f"採用された案に取り組んでいます: {row['text'][:40]}"}
+    if not day.ideas_done:
+        return {"kind": "ideas", "label": "次の仕事の種を企画部門で探しています", "mark": "ideas"}
+    return {"kind": "cycle", "target": "build", "label": "次の一手を決めて作っています"}
+
+
+def _adopted() -> list[dict[str, Any]]:
+    return [r for r in ideas._load() if r.get("status") == "adopted"]
+
+
+def _do(job: dict[str, Any], day: Day) -> None:
+    if job.get("mark") == "morning":
+        day.morning_done = True
+    if job["kind"] == "ideas":
+        day.ideas_done = True
+        ideas.generate()
+        return
+    if job["kind"] == "idea":
+        rows = ideas._load()
+        row = next(r for r in rows if r["id"] == job["id"])
+        instruction = row["text"] if row.get("kind") == "提案" else f"次の問いを考え、答えを 3 行以内で書いてください。{row['text']}"
+        run = runner.start_role(job["target"], instruction)
+        row["status"] = "done"
+        ideas._save(rows)
+    else:
+        run = runner.start_cycle(job["target"])
+    day.run_id = run.id
+
+
+class Workday:
+    def __init__(self, clock: Callable[[], datetime] = datetime.now) -> None:
+        self.clock = clock
+        self.day = Day()
+        self.enabled = True
+        self.current: str | None = None
+        self.log: list[str] = []
+        self._thread: threading.Thread | None = None
+
+    def busy(self) -> bool:
+        return any(r.status == "running" for r in runner.REGISTRY.all())
+
+    def tick(self) -> None:
+        if not self.enabled:
+            self.day.state = "休業中（オーナーが止めています）"
+            return
+        now = self.clock()
+        was_busy = self.busy()
+        if not was_busy and self.current:
+            self.log.append(f"{now:%H:%M} 終えました: {self.current}")
+            self.current = None
+            self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
+        job = next_job(now, self.day, _adopted(), was_busy)
+        if job is None:
+            return
+        self.current = job["label"]
+        self.day.state = job["label"]
+        self.log.append(f"{now:%H:%M} 始めました: {job['label']}")
+        self.log = self.log[-50:]
+        try:
+            _do(job, self.day)
+        except Exception as exc:  # 1 件の失敗で一日を止めない
+            self.log.append(f"{now:%H:%M} うまくいきませんでした: {type(exc).__name__}: {exc}")
+            self.current = None
+            self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
+
+    def start(self) -> None:
+        if self._thread:
+            return
+
+        def loop() -> None:
+            time.sleep(FIRST_DELAY)
+            while True:
+                try:
+                    self.tick()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(60)
+
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+
+    def status(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "state": self.day.state, "log": self.log[-10:],
+                "hours": f"{START_HOUR}:00〜{END_HOUR}:00"}
+
+
+WORKDAY = Workday()

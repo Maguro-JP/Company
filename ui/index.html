@@ -325,6 +325,7 @@
         <div class="row">
           <span class="hint" id="targetHint">対象: 未選択</span>
           <span class="spacer"></span>
+          <button class="btn" id="workBtn" title="社員の今日の働きぶり。押すと休業と出勤を切り替えます">🏢 <span id="workState">出社前</span></button>
           <button class="btn" id="ideaBtn" title="企画部門に案を出させ、選んだ案を指示にする">💡 案</button>
           <button class="btn" id="micBtn" title="声で指示する。もう一度押すか、黙ると止まる。最後に「実行」と言うとそのまま実行する">🎤 声で</button>
           <button class="btn danger" id="stopBtn" style="display:none">停止</button>
@@ -1030,6 +1031,17 @@
       toast('案を指示の欄に入れました。「実行」で役職が動きます');
     }
   });
+  async function workday(post) {
+    try {
+      const r = await fetch('/api/workday', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {});
+      const w = await r.json();
+      $('workState').textContent = w.state;
+      $('workBtn').title = `勤務 ${w.hours}。押すと${w.enabled ? '休業' : '出勤'}にします。\n` + (w.log || []).join('\n');
+      $('workBtn').dataset.enabled = w.enabled ? '1' : '';
+    } catch (e) { /* 画面だけの表示なので、取れなければ前の表示のまま */ }
+  }
+  $('workBtn').addEventListener('click', () => workday({enabled: !$('workBtn').dataset.enabled}));
+  workday(); setInterval(workday, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 
   // ---------- 会社の形 ----------

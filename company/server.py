@@ -103,6 +103,25 @@ def api_hardware() -> dict[str, Any]:
     return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
 
 
+@app.on_event("startup")
+def _start_workday() -> None:
+    from . import workday  # noqa: PLC0415
+    workday.WORKDAY.start()
+
+
+@app.get("/api/workday")
+def get_workday() -> dict[str, Any]:
+    from . import workday  # noqa: PLC0415
+    return workday.WORKDAY.status()
+
+
+@app.post("/api/workday")
+def set_workday(body: dict[str, Any]) -> dict[str, Any]:
+    from . import workday  # noqa: PLC0415
+    workday.WORKDAY.enabled = bool(body.get("enabled", True))
+    return workday.WORKDAY.status()
+
+
 @app.get("/api/ideas")
 def api_ideas(limit: int = 50) -> dict[str, Any]:
     """溜まっているアイデアと提案（新しい順）。"""
