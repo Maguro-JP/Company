@@ -392,6 +392,18 @@
         <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
         <button class="btn primary" type="submit">積む</button>
       </form>
+      <details id="linksBox" style="margin-bottom:8px">
+        <summary class="small">外のタスク管理をつなぐ（Todoist、GitHub Issues、MCP を持つサービス）<span id="linksSummary"></span></summary>
+        <form id="linkForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+          <select id="linkKind" style="width:auto"></select>
+          <input id="linkTarget" placeholder="owner/repo" style="flex:1;min-width:160px;width:auto">
+          <input id="linkToken" type="password" placeholder="API トークン" style="flex:1;min-width:160px;width:auto" autocomplete="off">
+          <button class="btn primary" type="submit">つなぐ</button>
+          <button class="btn" type="button" id="linkSync" title="つないだ所から開いている仕事を今すぐ取り込む">↻ 今すぐ取り込む</button>
+        </form>
+        <div class="small muted" id="linkHint"></div>
+        <div id="linksList"></div>
+      </details>
       <div class="small muted" id="tasksEmpty">まだタスクがありません。やってほしいことを書いて「積む」を押すと、勤務中の社員が優先度の順に拾います。</div>
       <div id="tasksList"></div>
     </section>
@@ -1093,6 +1105,50 @@
       body: JSON.stringify({title, role: $('taskRole').value, priority: +$('taskPri').value})});
     $('taskTitle').value = ''; loadTasks();
   });
+  const LINK_HINT = {
+    todoist: ['', 'Todoist の設定 → 連携 → 開発者 の API トークン。開いている仕事を取り込み、終えたら向こうでも完了にします'],
+    github: ['owner/repo', '開いている Issue を取り込み、終えたら結果をコメントして閉じます。公開リポジトリならトークンは空でも取り込めます'],
+    mcp: ['https://…/mcp', 'Linear・Notion・Jira・Asana などの MCP の URL。道具が社員と Company の /mcp からそのまま使えます'],
+  };
+  function linkKindChanged() {
+    const h = LINK_HINT[$('linkKind').value] || ['', ''];
+    $('linkTarget').style.display = $('linkKind').value === 'todoist' ? 'none' : '';
+    $('linkTarget').placeholder = h[0]; $('linkHint').textContent = h[1];
+  }
+  async function loadLinks() {
+    let d; try { d = await (await fetch('/api/task-links')).json(); } catch (e) { return; }
+    const k = $('linkKind');
+    if (!k.options.length) { for (const [v, label] of Object.entries(d.kinds)) k.add(new Option(label, v)); linkKindChanged(); }
+    $('linksSummary').textContent = d.links.length ? `（${d.links.length} 件つないでいます）` : '';
+    const list = $('linksList'); list.innerHTML = '';
+    for (const l of d.links) {
+      const row = document.createElement('div'); row.className = 'small';
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0';
+      const t = document.createElement('span'); t.style.flex = '1';
+      t.textContent = `${l.kind_label}: ${l.name}${l.last ? '・' + l.last : ''}`;
+      const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '外す';
+      del.onclick = async () => { await linkPost({remove: l.id}); };
+      row.append(t, del); list.append(row);
+    }
+  }
+  async function linkPost(body) {
+    const r = await (await fetch('/api/task-links', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json();
+    if (r.error) toast(r.error);
+    loadLinks(); loadTasks();
+    return r;
+  }
+  $('linkKind').addEventListener('change', linkKindChanged);
+  $('linkForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const r = await linkPost({kind: $('linkKind').value, target: $('linkTarget').value, token: $('linkToken').value});
+    if (!r.error) { $('linkToken').value = ''; $('linkTarget').value = ''; toast('つなぎました'); }
+  });
+  $('linkSync').addEventListener('click', async () => {
+    const r = await linkPost({sync: true});
+    const n = (r.synced || []).reduce((a, x) => a + (x.added || 0), 0);
+    toast(`${n} 件取り込みました`);
+  });
+  loadLinks();
   loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 

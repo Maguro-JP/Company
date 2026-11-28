@@ -143,6 +143,26 @@ def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
 
 
+@app.get("/api/task-links")
+def get_task_links() -> dict[str, Any]:
+    from . import task_links  # noqa: PLC0415
+    return {"links": task_links.listing(), "kinds": task_links.KINDS}
+
+
+@app.post("/api/task-links")
+def post_task_link(body: dict[str, Any]) -> dict[str, Any]:
+    from . import task_links  # noqa: PLC0415
+    if body.get("remove"):
+        return task_links.remove(body["remove"])
+    if body.get("sync"):
+        return {"synced": task_links.sync_all()}
+    out = task_links.add(body.get("kind", ""), body.get("token", ""), body.get("target", ""),
+                         body.get("name", ""), body.get("role") or "ceo")
+    if "error" not in out and out["kind"] != "mcp":
+        out["synced"] = task_links.sync_all()
+    return out
+
+
 @app.get("/api/ideas")
 def api_ideas(limit: int = 50) -> dict[str, Any]:
     """溜まっているアイデアと提案（新しい順）。"""

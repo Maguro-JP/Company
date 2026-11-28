@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import ideas, runner, tasks
+from . import ideas, runner, task_links, tasks
 
 START_HOUR = 9
 END_HOUR = 18
@@ -109,6 +109,8 @@ class Workday:
             return
         now = self.clock()
         tasks.sync({r.id: r for r in runner.REGISTRY.all()})
+        if now.minute % 15 == 0:  # 外のタスク管理は 15 分おきに見に行く（向こうに負担をかけない）
+            task_links.sync_all()
         was_busy = self.busy()
         if not was_busy and self.current:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")

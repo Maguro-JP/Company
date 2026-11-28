@@ -32,3 +32,4 @@
 | 26 | Designer 系の各社にも作業用エージェントの社員 | AtelIer の下の 7 社（CharacterDesigner、3DDesigner、FashionDesigner、VirtualDesigner、LogoDesigner、EmblemDesigner、StampMaker）の主な課に作業用エージェントがいて、同じ描き方の絵が会社の画面に並び、Live2D のように動く | 完成 | org.yaml、ui/staff（37 人）、tests/test_org.py の AgentStaffTest | 2026-11-29 |
 | 27 | 社員が人のように働く一日 | オーナーが押さなくても、勤務時間に出社し、朝会（review）、採用された案、案探し、作る仕事（build）の順に自分で選び、終えたら休憩し、時間で退社する。画面の 🏢 に今の様子が出て、押すと休業と出勤を切り替えられる。test_workday が通る | 作業中 |  |  |
 | 28 | タスク管理と、その MCP | 会社の画面のタスク欄でやることを積み、担当と優先度を選べ、終わったら印が付き、消せる。勤務中の社員が優先度の順に拾い、ランが終わったら完了か失敗と結果が付く。MCP の task_list・task_add・task_update・task_remove で同じ帳簿を触れる。test_tasks が通る | 作業中 | | |
+| 29 | 外のタスク管理をつなぐ | 会社のタスク欄から Todoist・GitHub Issues・MCP を持つサービスをつなげる。Todoist と GitHub は開いている仕事を二重にせず取り込み、社員が終えたら向こうでも完了にする（GitHub は結果をコメントして閉じる）。MCP のサービスは道具が社員と Company の /mcp に並ぶ。鍵は画面と MCP に出さない。test_task_links が通る | 作業中 | | |
