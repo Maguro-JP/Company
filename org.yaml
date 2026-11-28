@@ -42,6 +42,17 @@ children:
           - { name: "個人情報課", kind: section, about: "個人情報の扱いと公開範囲（public に出す前の検査）" }
           - { name: "著作権課", kind: section, about: "絵・音・文の出所と利用の可否" }
           - { name: "取引記録課", kind: section, about: "取引・判断の記録と監査の跡（data/decisions）" }
+  # 社内に採用したツール。子会社ではなく親会社の部署として、アイデア・提案・新しい情報を会社に入れる
+  - name: "企画部門"
+    kind: division
+    about: "アイデア、提案、新しい情報を採る（IDEAMAN を社内に採用）"
+    children:
+      - name: "企画部"
+        kind: department
+        children:
+          - { name: "着想課", kind: section, about: "IDEAMAN が裏で考え続けて溜めた案を受け取り、評価して育てる（ideaman_receive_idea、ideaman_rate_idea）", seats: [ideaman], agents: ["IDEAMAN の常駐ワーカー"] }
+          - { name: "提案課", kind: section, about: "取り組んでいるテーマと材料を IDEAMAN に教え、案を役職の判断に回す（ideaman_register_theme）" }
+          - { name: "情報収集課", kind: section, about: "新しい情報を採って材料にする（IDEAMAN の harvest と、リポジトリの取り込み）" }
   - name: "AdaptiveAIStudio"
     kind: company
     staff_id: aas

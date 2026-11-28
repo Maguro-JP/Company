@@ -47,6 +47,18 @@ Company はオマケではなく、既製品のソフトやユーザーの自作
 | 品質 | テスト、検品の数字 | Company（run_command） | （自分） | ○ |
 | 配布 | Setup.exe、Release、更新 | 各ツールの packaging と updater | — | ○（Company は自分の分だけ） |
 
+### 企画部門（社内。IDEAMAN）
+
+IDEAMAN は子会社ではなく、親会社 Company の中の部署として採用する。アイデア・提案・新しい情報を会社に入れる係で、
+裏で考え続けて案を溜め、評価で育つ。口は MCP（`python -m ideaman.mcp_server`）と HTTP（`:8000`、在庫は `/api/stock`）。
+CEO は方針に迷ったとき `ideaman__ideaman_receive_idea` で案を受け取り、使った案を `ideaman__ideaman_rate_idea` で評価して返す。
+
+| 課 | 仕事の単位 | 口 | 席の id |
+|---|---|---|---|
+| 着想課 | 溜めた案を受け取り、評価して育てる | MCP の receive・rate | `ideaman` |
+| 提案課 | 取り組んでいるテーマと材料を教える | MCP の register_theme | — |
+| 情報収集課 | 新しい情報を採って材料にする | IDEAMAN の harvest、リポジトリの取り込み | — |
+
 ### アトリエ部門（AtelIer と Designer 系）
 
 AtelIer は人が使う、AI が使う、AI を使うペイントソフトの本体で、Designer 系のツールはその拡張として載る（各ツールの install.ps1 が `C:\ProgramData\AtelIer\extensions\<名前>` に入れる）。

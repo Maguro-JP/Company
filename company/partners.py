@@ -82,6 +82,19 @@ def find_netvision_mcp() -> dict[str, Any] | None:
     return None
 
 
+def find_ideaman_mcp() -> dict[str, Any] | None:
+    """IDEAMAN の MCP（python -m ideaman.mcp_server）の起こし方を、ユーザーに聞かずに探す。
+    clone した置き場の .venv の Python を先に使い、無ければ今の Python で起こす。"""
+    env = os.environ
+    roots = [env.get("IDEAMAN_HOME", ""), str(Path.home() / "IDEAMAN"), str(Path.home() / "maguro-jp" / "ideaman"),
+             str(Path.home() / "src" / "IDEAMAN"), str(Path((env.get("SystemDrive") or "C:") + "\\") / "IDEAMAN")]
+    for root in roots:
+        if root and (Path(root) / "ideaman" / "mcp_server.py").exists():
+            py = _first_existing([str(Path(root) / ".venv" / "Scripts" / "python.exe"), str(Path(root) / ".venv" / "bin" / "python")]) or sys.executable
+            return {"command": [py, "-m", "ideaman.mcp_server"], "cwd": root}
+    return None
+
+
 def aas_installed() -> bool:
     """AdaptiveAIStudio が入っているか（置き場の鍵か、設定の置き場があるか）。"""
     return bool(_reg_install_dir("AdaptiveAIStudio")) or aas_config_path().parent.exists()
@@ -177,6 +190,12 @@ def builtin() -> list[dict[str, Any]]:
             "id": "characterdesigner", "name": "CharacterDesigner", "dept": "アトリエ",
             "about": "AtelIer の拡張。設定資料、三面図、表情差分。描いた絵はピクチャの CharacterDesigner に出る",
             "files": {"dir": _pictures(), "glob": "*.png"},
+        },
+        {
+            "id": "ideaman", "name": "IDEAMAN", "dept": "企画",
+            "about": "社内の企画部門。自発的にアイデアを生み、溜め、評価で育つ。役職の AI は ideaman__ideaman_receive_idea などで受け取る",
+            "http": {"base_url": "http://127.0.0.1:8000", "probe": "/api/stock"},
+            "mcp": find_ideaman_mcp() or {"command": ["python", "-m", "ideaman.mcp_server"], "cwd": ""},
         },
         # AtelIer の拡張（Designer 系）。拡張の置き場に入っていれば在る。HTTP の口を持つ物はそれも見る
         *_atelier_extension_seats(),

@@ -80,6 +80,7 @@ Company はオマケではない。既製品のソフトやユーザーの自作
 |---|---|---|
 | AdaptiveAIStudio | HTTP（`:4174`）、MCP の登録先 | 入っていれば起動のたびに向こうの `aas.config.json` に `/mcp` を自動で書き、向こうから会社を動かせる。プロバイダに選べば、役職の仕事を向こうに頼む |
 | NetVision | HTTP（`:8000`）、MCP（配布版の `NetVision-mcp.bat`、開発中は `python -m app.mcp_server`） | 機器・拠点・保守期限を役職の AI が `netvision__device_summary` などで引く（本物の MCP で list と call を確認。docs/knowledge/tech.md）。置き場は Setup.exe の鍵、`C:\NetVision`、Program Files から自動で探す |
+| IDEAMAN（社内の企画部門） | MCP（`python -m ideaman.mcp_server`、置き場は clone を自動で探す）、HTTP（`:8000`） | 溜めたアイデアを役職の AI が `ideaman__ideaman_receive_idea` で受け取り、評価を返して育てる |
 | AtelIer | `ProgramData\AtelIer\extensions` | 入っている拡張（Designer 系）の数を見る。会社の形では Designer 系の上に置く |
 | CharacterDesigner（AtelIer の拡張） | ピクチャ\CharacterDesigner | 描いた絵の数を見る |
 | 3DDesigner・VirtualDesigner・EmblemDesigner（AtelIer の拡張） | HTTP `:8766`・`:8770`・`:8768` | 起動していれば疎通を見る |
