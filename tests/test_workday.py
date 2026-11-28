@@ -15,7 +15,7 @@ def at(h, m=0):
 class NextJobTest(unittest.TestCase):
     def test_order_of_a_day(self):
         day = workday.Day()
-        self.assertIsNone(workday.next_job(at(8), day, [], False))
+        self.assertIsNone(workday.next_job(at(8), day, [], False, night_enabled=False))
         self.assertEqual(day.state, "出社前")
         job = workday.next_job(at(9), day, [], False)
         self.assertEqual(job["target"], "review")
@@ -27,8 +27,22 @@ class NextJobTest(unittest.TestCase):
         self.assertEqual(workday.next_job(at(10), day, [], False)["kind"], "ideas")
         day.ideas_done = True
         self.assertEqual(workday.next_job(at(11), day, [], False)["target"], "build")
-        self.assertIsNone(workday.next_job(at(18), day, [], False))
-        self.assertEqual(day.state, "退社しました")
+        self.assertIsNone(workday.next_job(at(18), day, [], False, night_enabled=False))
+        self.assertIn("退社しました", day.state)
+
+    def test_night_shift_takes_over(self):
+        day = workday.Day()
+        night_task = {"id": "n", "title": "落ちるテストを直す", "role": "builder"}
+        job = workday.next_job(at(20), day, [], False, night_todo=night_task)
+        self.assertEqual((job["kind"], job["target"], job["night"]), ("task", "builder", True))
+        for _ in range(workday.NIGHT_BUILDS):
+            job = workday.next_job(at(22), day, [], False)
+            self.assertEqual(job["target"], "build")
+            day.night_builds += 1
+        self.assertIsNone(workday.next_job(datetime(2026, 12, 1, 2), day, [], False))
+        self.assertIn("見回り", day.state)  # 日付をまたいでも同じ夜として数える
+        job = workday.next_job(datetime(2026, 12, 1, 20), day, [], False)
+        self.assertEqual(job["target"], "build")  # 次の夜は数え直す
 
     def test_busy_and_rest_wait(self):
         day = workday.Day()

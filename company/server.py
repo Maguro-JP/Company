@@ -65,6 +65,9 @@ class SettingsPatch(BaseModel):
     roles: dict[str, dict[str, Any]] | None = None
     webhook_url: str | None = None
     notify_on: str | None = None
+    ui_animation: bool | None = None   # 動き（社員の揺れ、跳ね、点滅）。重い機械では切れる
+    ui_characters: bool | None = None  # 社員の絵そのもの。切ると名前だけの軽い表示になる
+    ui_theme: str | None = None        # system | dark | light
     context: int | None = None
     gpu_layers: int | None = None
 
@@ -100,7 +103,7 @@ def api_hardware() -> dict[str, Any]:
     """この機械の力（メモリ、GPU、内蔵エンジンの版）と、入る中で一番大きい模型。"""
     from . import hardware  # noqa: PLC0415
     ctx = int(runner.load_settings().get("context", 8192) or 8192)
-    return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
+    return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx), "plan": dict(local_llm.LAST_PLAN)}
 
 
 @app.on_event("startup")
@@ -118,21 +121,25 @@ def get_workday() -> dict[str, Any]:
 @app.post("/api/workday")
 def set_workday(body: dict[str, Any]) -> dict[str, Any]:
     from . import workday  # noqa: PLC0415
-    workday.WORKDAY.enabled = bool(body.get("enabled", True))
+    if "enabled" in body:
+        workday.WORKDAY.enabled = bool(body["enabled"])
+    if "night_enabled" in body:
+        workday.WORKDAY.night_enabled = bool(body["night_enabled"])
     return workday.WORKDAY.status()
 
 
 @app.get("/api/tasks")
 def get_tasks() -> dict[str, Any]:
     from . import tasks  # noqa: PLC0415
-    return {"tasks": tasks.listing(), "labels": tasks.LABELS, "roles": runner.list_roles()}
+    return {"tasks": tasks.listing(), "labels": tasks.LABELS, "roles": runner.list_roles(), "kinds": tasks.KINDS}
 
 
 @app.post("/api/tasks")
 def post_task(body: dict[str, Any]) -> dict[str, Any]:
     from . import tasks  # noqa: PLC0415
-    return tasks.add(body.get("title", ""), body.get("role") or "ceo", body.get("note", ""),
-                     priority=body.get("priority", 2))
+    return tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
+                     priority=body.get("priority", 2), kind=body.get("kind") or "その他",
+                     night=bool(body.get("night")))
 
 
 @app.post("/api/tasks/{task_id}")
@@ -141,6 +148,23 @@ def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if body.get("remove"):
         return tasks.remove(task_id)
     return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+
+
+@app.get("/api/watches")
+def get_watches() -> dict[str, Any]:
+    from . import monitor  # noqa: PLC0415
+    return {"watches": monitor.listing()}
+
+
+@app.post("/api/watches")
+def post_watch(body: dict[str, Any]) -> dict[str, Any]:
+    from . import monitor  # noqa: PLC0415
+    if body.get("remove"):
+        return monitor.remove(body["remove"])
+    if body.get("check"):
+        monitor.check_all()
+        return {"watches": monitor.listing()}
+    return monitor.add(body.get("target", ""), body.get("name", ""))
 
 
 @app.get("/api/task-links")

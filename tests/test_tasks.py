@@ -49,5 +49,29 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(controls.dispatch("task_list", {})["tasks"][0]["by"], "mcp")
 
 
+class NightAndTroubleTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "tasks.json"
+        self.patch = mock.patch.object(tasks, "TASKS_PATH", self.path)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def test_kind_decides_role_and_night_split(self):
+        dev = tasks.add("夜にビルドを直す", kind="開発", night=True)
+        doc = tasks.add("月次の資料", kind="資料")
+        self.assertEqual((dev["role"], doc["role"]), ("builder", "cmo"))
+        self.assertEqual(tasks.next_todo()["id"], doc["id"])
+        self.assertEqual(tasks.next_todo(night=True)["id"], dev["id"])
+        self.assertIn("docs/", tasks.instruction_for(doc))
+
+    def test_trouble_is_urgent_day_and_night(self):
+        self.assertIsNone(tasks.urgent())
+        t = tasks.add("落ちた", kind="トラブル", priority=1)
+        self.assertEqual(tasks.urgent()["id"], t["id"])
+        self.assertEqual(tasks.next_todo(night=True)["id"], t["id"])
+
+
 if __name__ == "__main__":
     unittest.main()

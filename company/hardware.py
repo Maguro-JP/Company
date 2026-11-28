@@ -139,7 +139,92 @@ def fit(model_bytes: int, n_ctx: int = 8192, mem: dict[str, int] | None = None, 
             out["note"] = (f"CPU で動きます（要 {need / GB:.1f} GB）。GPU 版の内蔵エンジンなら速くなります" if g and backend != "cuda"
                            else f"CPU で動きます（要 {need / GB:.1f} GB）")
         return out
-    out["fits"] = False
-    out["note"] = (f"要 {need / GB:.1f} GB で、この機械のメモリ {mem['total'] / GB:.0f} GB に入りません。"
-                   "小さい模型を選ぶか、Strata や Ollama のように GPU と CPU に分けて動かすエンジンを手元で起動して、設定で選んでください")
+    # メモリに入りきらない模型も止めない。GPU があれば層を分けて載せ、足りない分は重みをディスクから読む
+    p = plan(model_bytes, None, n_ctx, mem, g, backend)
+    out.update(fits=True, where=p["where"], slow=p["slow"], plan=p,
+               note=f"要 {need / GB:.1f} GB でメモリ {mem['total'] / GB:.0f} GB を超えますが、{p['note']}")
+    return out
+
+
+# ---------- 大きい模型を動かす計画（Strata と同じ考え方: GPU に載る分だけ層を載せ、残りは CPU） ----------
+
+def gguf_block_count(path) -> int | None:
+    """GGUF の頭から層の数（*.block_count）だけを読む。重みは読まない（数 GB を開かずに済む）。"""
+    import struct  # noqa: PLC0415
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            version, = struct.unpack("<I", f.read(4))
+            if version < 2:
+                return None
+            _tensors, kv_count = struct.unpack("<QQ", f.read(16))
+
+            def string() -> str:
+                n, = struct.unpack("<Q", f.read(8))
+                return f.read(n).decode("utf-8", "replace")
+
+            def skip(t: int) -> None:
+                if t in sizes:
+                    f.seek(sizes[t], 1)
+                elif t == 8:
+                    string()
+                elif t == 9:
+                    at, n = struct.unpack("<IQ", f.read(12))
+                    for _ in range(n):
+                        skip(at)
+                else:
+                    raise ValueError(t)
+
+            for _ in range(min(kv_count, 10000)):
+                key = string()
+                t, = struct.unpack("<I", f.read(4))
+                if key.endswith(".block_count") and t in (4, 5, 10, 11):
+                    raw = f.read(sizes[t])
+                    return int.from_bytes(raw, "little", signed=t in (5, 11))
+                skip(t)
+    except (OSError, ValueError, struct.error):
+        return None
+    return None
+
+
+def plan(model_bytes: int, n_layers: int | None, n_ctx: int = 8192, mem: dict[str, int] | None = None,
+         g: list[dict[str, Any]] | None = None, backend: str | None = None) -> dict[str, Any]:
+    """この機械で模型をどう載せるか。GPU に全部 → GPU と CPU に分ける → CPU だけ、の順に、入る形を選ぶ。
+
+    ・GPU 版では KV を q8_0 に縮め（flash attention と組で、文脈のメモリが約半分）、空いた分だけ層を多く載せる。
+    ・メモリに入りきらない模型も、mmap で重みをディスクから読みながら動かす（遅いが止まらない）。
+    ・文脈が重いときは 8192 → 4096 に縮めて入れる。"""
+    mem = memory() if mem is None else mem
+    g = gpus() if g is None else g
+    backend = engine_backend() if backend is None else backend
+    layers = n_layers or 32
+    vram = max((x.get("vram_free") or x["vram_total"] for x in g), default=0) if backend == "cuda" else 0
+    ram = mem.get("total") or 0
+    out: dict[str, Any] = {"n_ctx": n_ctx, "n_gpu_layers": 0, "flash_attn": False, "kv_q8": False,
+                           "where": "cpu", "slow": False, "note": ""}
+    if vram:
+        out["flash_attn"] = out["kv_q8"] = True
+        kv = int(n_ctx / 4096 * 0.25 * GB)  # q8_0 の KV は f16 の約半分
+        room = vram - kv - int(0.8 * GB)  # 画面と CUDA の作業領域の分を残す
+        per_layer = model_bytes / layers
+        fit_layers = max(0, min(layers, int(room / per_layer))) if per_layer else 0
+        if fit_layers >= layers:
+            out.update(n_gpu_layers=-1, where="gpu", note=f"GPU に全部載せます（{layers} 層）")
+            return out
+        if fit_layers > 0:
+            out.update(n_gpu_layers=fit_layers, where="split",
+                       note=f"GPU に {fit_layers}/{layers} 層、残りを CPU で動かします（Strata と同じ分け方）")
+    cpu_part = model_bytes * (1 - max(out["n_gpu_layers"], 0) / layers) if out["n_gpu_layers"] != -1 else 0
+    need = int(cpu_part * 1.1) + (0 if vram else int(n_ctx / 4096 * 0.5 * GB)) + GB
+    if ram and need > ram and n_ctx > 4096:
+        smaller = plan(model_bytes, n_layers, 4096, mem, g, backend)
+        smaller["note"] += "。メモリが足りないので文脈を 4096 に縮めました"
+        return smaller
+    if ram and need > ram:
+        out.update(slow=True, note=(out["note"] + "。" if out["note"] else "") +
+                   f"メモリ {ram / GB:.0f} GB に入りきらないので、重みをディスクから読みながら動かします（遅くなります）")
+    elif not out["note"]:
+        out["note"] = f"CPU で動かします（要 {need / GB:.1f} GB）"
     return out

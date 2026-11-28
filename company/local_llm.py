@@ -188,6 +188,45 @@ DOWNLOADS = DownloadManager()
 # --------------------------------------------------------------------------- #
 
 _ENGINES: dict[tuple[str, int, int], Any] = {}
+LAST_PLAN: dict[str, Any] = {}  # 最後に模型を載せたときの計画（設定の画面に出す）
+IDLE_UNLOAD_SEC = 15 * 60  # 使っていない模型は手放す（数 GB のメモリを他のアプリに返す）
+_last_used = [0.0]
+_reaper: list[Any] = []
+
+
+def _touch() -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    _last_used[0] = time.monotonic()
+    if _reaper:
+        return
+
+    def reap() -> None:
+        while True:
+            time.sleep(60)
+            unload_if_idle()
+
+    t = threading.Thread(target=reap, daemon=True)
+    _reaper.append(t)
+    t.start()
+
+
+def unload_if_idle(now: float | None = None) -> bool:
+    import time  # noqa: PLC0415
+    now = time.monotonic() if now is None else now
+    if not _ENGINES or now - _last_used[0] < IDLE_UNLOAD_SEC:
+        return False
+    if not _ENGINE_LOCK.acquire(blocking=False):
+        return False  # 答えている最中は手放さない
+    try:
+        _ENGINES.clear()
+        import gc  # noqa: PLC0415
+        gc.collect()
+        return True
+    finally:
+        _ENGINE_LOCK.release()
+
+
 _ENGINE_LOCK = threading.Lock()   # llama.cpp は同時に1つしか動かせない
 
 
@@ -195,7 +234,7 @@ LOAD_RETRIES = 6
 LOAD_WAIT = 3.0
 
 
-def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=None):
+def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=None, extra: dict | None = None):
     """取り終えた直後のモデルは、Windows では読めないことがある（ウイルス対策の検査が新しい大きなファイルを掴んでいる間、
     llama.cpp の「Failed to load model from file」になる。Windows の実走 run 46 で、取り終えて 0.04 秒後に起きた）。
     最近できたファイルのときだけ、少し待って読み直す。古いファイルの失敗は本当の失敗なので、すぐ返す。"""
@@ -205,7 +244,7 @@ def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=Non
     for attempt in range(LOAD_RETRIES):
         try:
             return Llama(model_path=str(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False,
-                         use_mmap=True, use_mlock=False)
+                         use_mmap=True, use_mlock=False, **(extra or {}))
         except (ValueError, RuntimeError, OSError) as exc:
             last = exc
             try:
@@ -230,10 +269,28 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
         ) from exc
     key = (str(path), n_ctx, n_gpu_layers)
     with _ENGINE_LOCK:
+        _touch()
         if key not in _ENGINES:
             _ENGINES.clear()  # メモリを食うので同時に1つだけ保持する
+            n_ctx_use, layers, extra = n_ctx, n_gpu_layers, {}
+            if n_gpu_layers == -1:  # 「おまかせ」のときだけ、機械に合わせて載せ方を決める
+                from . import hardware  # noqa: PLC0415
+                p = hardware.plan(path.stat().st_size, hardware.gguf_block_count(path), n_ctx)
+                n_ctx_use, layers = p["n_ctx"], p["n_gpu_layers"]
+                if p["flash_attn"]:
+                    extra["flash_attn"] = True
+                if p["kv_q8"]:
+                    extra.update(type_k=8, type_v=8)  # GGML_TYPE_Q8_0
+                LAST_PLAN.clear()
+                LAST_PLAN.update(p)
             try:
-                _ENGINES[key] = _load_with_retry(Llama, path, n_ctx, n_gpu_layers)
+                try:
+                    _ENGINES[key] = _load_with_retry(Llama, path, n_ctx_use, layers, extra=extra)
+                except (TypeError, ValueError, RuntimeError):
+                    if not extra:
+                        raise
+                    # 古い llama-cpp-python は flash_attn や KV の型を知らない。縮めずに読み直す
+                    _ENGINES[key] = _load_with_retry(Llama, path, n_ctx_use, layers)
             except (MemoryError, ValueError, RuntimeError, OSError) as exc:
                 # 大きい模型が読めないときは、理由を機械の数字で言う（「動かない」だけでは直せない）
                 from . import hardware  # noqa: PLC0415
@@ -395,6 +452,7 @@ class BuiltinProvider:
         if not self.path.exists():
             raise ProviderError(f"モデルがまだダウンロードされていません: {self.model_id}。「設定」から取得してください。")
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
+        _touch()
         messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
         on_delta = getattr(self, "on_delta", None)
         try:

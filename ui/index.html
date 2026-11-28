@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,7 +12,16 @@
     --ok: #81c995; --warn: #fdd663; --err: #f28b82; --tool: #c58af9;
     --radius: 12px; --font: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
     --mono: Consolas, "Cascadia Mono", "SF Mono", Menlo, monospace;
+    color-scheme: dark;
   }
+  /* 見た目: ダーク・ライト・システムに合わせる（設定の「詳しい設定」）。色は上の名前だけを差し替える */
+  :root[data-theme="light"] { --bg: #f7f7f8; --panel: #ffffff; --panel-2: #f0f1f3; --panel-3: #e6e8eb; --border: #d5d8dc;
+    --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; --accent-2: #3b7fe0;
+    --ok: #1e8a46; --warn: #a86b00; --err: #c62828; --tool: #8a3fd1; color-scheme: light; }
+  @media (prefers-color-scheme: light) { :root[data-theme="system"] { --bg: #f7f7f8; --panel: #ffffff; --panel-2: #f0f1f3; --panel-3: #e6e8eb; --border: #d5d8dc;
+    --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; --accent-2: #3b7fe0;
+    --ok: #1e8a46; --warn: #a86b00; --err: #c62828; --tool: #8a3fd1; color-scheme: light; } }
+  input, select, textarea { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
   body { display: grid; grid-template-rows: 34px 48px 1fr 26px; }
@@ -170,6 +179,8 @@
   button.btn:hover { border-color: var(--muted); }
   button.btn.primary { background: var(--accent); border-color: var(--accent); color: #062e6f; font-weight: 600; }
   button.btn.primary:hover { background: var(--accent-2); }
+  :root[data-theme="light"] button.btn.primary { color: #fff; }
+  @media (prefers-color-scheme: light) { :root[data-theme="system"] button.btn.primary { color: #fff; } }
   button.btn.danger { border-color: var(--err); color: var(--err); }
   button.btn.sm { padding: 3px 10px; font-size: 12px; }
   button.btn:disabled { opacity: .5; cursor: default; }
@@ -235,6 +246,9 @@
   .puppet:hover .body, .puppet:hover .head { animation-duration: 1.2s; }
   @keyframes pbody { 0%, 100% { transform: scale(1, 1) rotate(0deg); } 50% { transform: scale(1.012, 1.025) rotate(.6deg); } }
   @keyframes phead { 0%, 100% { transform: translateY(0) rotate(var(--look)); } 30% { transform: translateY(-1.2px) rotate(calc(var(--look) + 2.4deg)); } 70% { transform: translateY(.6px) rotate(calc(var(--look) - 1.8deg)); } }
+  /* 処理を軽くしたいときの切り替え（設定の「詳しい設定」）。既定はどちらも ON */
+  body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation: none !important; transition: none !important; }
+  body.no-chara .stage, body.no-chara .puppet, body.no-chara .nav .ava, body.no-chara .chara .art { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } }
 
   .partners-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
@@ -326,6 +340,7 @@
           <span class="hint" id="targetHint">対象: 未選択</span>
           <span class="spacer"></span>
           <button class="btn" id="workBtn" title="社員の今日の働きぶり。押すと休業と出勤を切り替えます">🏢 <span id="workState">出社前</span></button>
+          <button class="btn" id="nightBtn" title="夜勤組（日勤が帰ったあとに作る・直す・見回る）の出勤を切り替えます">🌙 夜勤 <span id="nightState">あり</span></button>
           <button class="btn" id="ideaBtn" title="企画部門に案を出させ、選んだ案を指示にする">💡 案</button>
           <button class="btn" id="micBtn" title="声で指示する。もう一度押すか、黙ると止まる。最後に「実行」と言うとそのまま実行する">🎤 声で</button>
           <button class="btn danger" id="stopBtn" style="display:none">停止</button>
@@ -388,10 +403,22 @@
       </div>
       <form id="taskForm" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
         <input id="taskTitle" placeholder="やることを書いて Enter（勤務中の社員が拾います）" style="flex:1;min-width:200px;width:auto">
-        <select id="taskRole" title="担当" style="width:auto"></select>
+        <select id="taskKind" title="種類。担当は種類から決まります" style="width:auto"></select>
+        <select id="taskRole" title="担当（おまかせなら種類から決まります）" style="width:auto"><option value="">担当はおまかせ</option></select>
+        <label class="small" title="日勤の退社後に夜勤組が片付けます" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="taskNight">🌙 夜に回す</label>
         <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
         <button class="btn primary" type="submit">積む</button>
       </form>
+      <details id="watchBox" style="margin-bottom:8px">
+        <summary class="small">監視（落ちたら昼でも夜でもトラブル対応を急ぎで回します）<span id="watchSummary"></span></summary>
+        <form id="watchForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+          <input id="watchTarget" placeholder="https://… か、つないだツールの id（netvision など）" style="flex:1;min-width:220px;width:auto">
+          <input id="watchName" placeholder="呼び名（空でもよい）" style="width:auto;min-width:120px">
+          <button class="btn primary" type="submit">見張る</button>
+          <button class="btn" type="button" id="watchCheck">↻ 今すぐ見る</button>
+        </form>
+        <div id="watchList"></div>
+      </details>
       <details id="linksBox" style="margin-bottom:8px">
         <summary class="small">外のタスク管理をつなぐ（Todoist、GitHub Issues、MCP を持つサービス）<span id="linksSummary"></span></summary>
         <form id="linkForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
@@ -492,6 +519,13 @@
         <input type="number" id="gpuLayers" min="-1" max="200" value="-1">
         <span class="small">-1 = 全部（GPU 版のときだけ効く）。CPU 版では無視される。今の版は「この機械」の行に出る</span>
       </label>
+      <label class="field"><span>見た目</span>
+        <select id="uiTheme"><option value="system">システムに合わせる</option><option value="dark">ダークモード</option><option value="light">ライトモード</option></select>
+        <span class="small">ダークモードは暗い背景に明るい文字。システムに合わせると Windows の設定に付いていく</span></label>
+      <label class="field"><span><input type="checkbox" id="uiAnimation" checked> アニメーション</span>
+        <span class="small">社員の揺れ・跳ね・点滅。切ると動きが止まり、処理が軽くなる</span></label>
+      <label class="field"><span><input type="checkbox" id="uiCharacters" checked> キャラクター</span>
+        <span class="small">社員の絵。切ると絵を出さず、名前と状態だけの軽い表示になる</span></label>
       <label class="field"><span>Temperature <b id="tempVal">0.2</b></span><input type="range" id="temperature" min="0" max="1" step="0.05" value="0.2"></label>
       <label class="field"><span>最大ターン数</span><input type="number" id="maxTurns" min="1" max="500" value="60"></label>
       <label class="field"><span>トークン上限（1 役職の実行あたり）</span><input type="number" id="maxTokens" min="0" step="1000" value="0"><span class="small">入力＋出力の合計。0 = 無制限。クラウドで放置して回すときの費用の歯止め</span></label>
@@ -613,7 +647,7 @@
   });
 
   // ---------- 設定 ----------
-  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn'];
+  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn', 'uiAnimation', 'uiCharacters', 'uiTheme'];
   const readSettings = () => ({
     provider: $('provider').value, base_url: $('baseUrl').value, api_key: $('apiKey').value,
     model: $('model').value, temperature: parseFloat($('temperature').value), max_turns: parseInt($('maxTurns').value || '60', 10),
@@ -621,6 +655,7 @@
     max_tokens_per_run: parseInt($('maxTokens').value || '0', 10),
     roles: readRoleAssignments(),
     webhook_url: $('webhookUrl').value.trim(), notify_on: $('notifyOn').value,
+    ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value,
   });
   const readRoleAssignments = () => {
     const out = {};
@@ -649,7 +684,16 @@
     const label = (providerInfo(s.provider).label || s.provider || '').split('（')[0];
     return `${label} · ${s.model}${String(s.model).includes('0.5b') ? '（動作確認用。指示を守らせるなら 3B 以上）' : ''}`;
   };
+  const applyLook = (s) => {
+    const anim = s.ui_animation !== false, chara = s.ui_characters !== false;  // 既定は ON
+    $('uiAnimation').checked = anim; $('uiCharacters').checked = chara;
+    const theme = ['system', 'dark', 'light'].includes(s.ui_theme) ? s.ui_theme : 'system';
+    $('uiTheme').value = theme; document.documentElement.dataset.theme = theme;
+    document.body.classList.toggle('no-anim', !anim);
+    document.body.classList.toggle('no-chara', !chara);
+  };
   const applySettings = (s) => {
+    applyLook(s);
     $('provider').value = s.provider || 'builtin';
     $('baseUrl').value = s.base_url || ''; $('apiKey').value = s.api_key || '';
     $('temperature').value = s.temperature ?? 0.2; $('tempVal').textContent = $('temperature').value;
@@ -682,7 +726,7 @@
       applySettings(state.settings);
     }, 300);
   };
-  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
+  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
   $('provider').addEventListener('change', () => {
     toggleProviderFields();
     const p = $('provider').value;
@@ -693,7 +737,7 @@
   const loadHardware = async () => {
     try {
       const h = await api('/api/hardware');
-      $('hwLine').textContent = h.summary;
+      $('hwLine').textContent = h.summary + (h.plan && h.plan.note ? `。今の模型の載せ方: ${h.plan.note}` : '');
       const ge = h.gpu_engine || {};
       $('hwGpu').textContent = ge.message || '';
       if (ge.running) setTimeout(loadHardware, 3000);
@@ -1062,10 +1106,14 @@
       const r = await fetch('/api/workday', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {});
       const w = await r.json();
       $('workState').textContent = w.state;
+      $('nightState').textContent = w.night_enabled ? 'あり' : 'なし';
+      $('nightBtn').dataset.enabled = w.night_enabled ? '1' : '';
+      $('nightBtn').title = `夜勤 ${w.night}。押すと夜勤を${w.night_enabled ? 'なし' : 'あり'}にします`;
       $('workBtn').title = `勤務 ${w.hours}。押すと${w.enabled ? '休業' : '出勤'}にします。\n` + (w.log || []).join('\n');
       $('workBtn').dataset.enabled = w.enabled ? '1' : '';
     } catch (e) { /* 画面だけの表示なので、取れなければ前の表示のまま */ }
   }
+  $('nightBtn').addEventListener('click', () => workday({night_enabled: !$('nightBtn').dataset.enabled}));
   $('workBtn').addEventListener('click', () => workday({enabled: !$('workBtn').dataset.enabled}));
   workday(); setInterval(workday, 30000);
   const PRI = {1: '急ぎ', 2: 'ふつう', 3: 'あとで'};
@@ -1073,7 +1121,9 @@
     let d;
     try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
     const sel = $('taskRole');
-    if (!sel.options.length) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    if (sel.options.length <= 1) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    const ks = $('taskKind');
+    if (!ks.options.length) for (const k of Object.keys(d.kinds)) ks.add(new Option(k, k, k === '開発', k === '開発'));
     const list = $('tasksList'); list.innerHTML = '';
     $('tasksEmpty').style.display = d.tasks.length ? 'none' : '';
     const n = s => d.tasks.filter(t => t.status === s).length;
@@ -1088,7 +1138,7 @@
       const txt = document.createElement('div'); txt.style.flex = '1';
       txt.innerHTML = `<div style="${done ? 'text-decoration:line-through;opacity:.6' : ''}"></div><div class="small muted"></div>`;
       txt.firstChild.textContent = t.title;
-      txt.lastChild.textContent = `${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
+      txt.lastChild.textContent = `${t.night ? '🌙 ' : ''}${t.kind ? t.kind + '・' : ''}${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
       const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '消す';
       del.onclick = () => taskPost(t.id, {remove: true});
       row.append(box, txt, del); list.append(row);
@@ -1102,8 +1152,8 @@
     ev.preventDefault();
     const title = $('taskTitle').value.trim(); if (!title) return;
     await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({title, role: $('taskRole').value, priority: +$('taskPri').value})});
-    $('taskTitle').value = ''; loadTasks();
+      body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
+    $('taskTitle').value = ''; $('taskNight').checked = false; loadTasks();
   });
   const LINK_HINT = {
     todoist: ['', 'Todoist の設定 → 連携 → 開発者 の API トークン。開いている仕事を取り込み、終えたら向こうでも完了にします'],
@@ -1148,6 +1198,36 @@
     const n = (r.synced || []).reduce((a, x) => a + (x.added || 0), 0);
     toast(`${n} 件取り込みました`);
   });
+  const WATCH = {ok: '🟢 動いています', down: '🔴 落ちています', unknown: '⚪ まだ見ていません'};
+  async function loadWatches(post) {
+    let d;
+    try {
+      d = await (await fetch('/api/watches', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
+    } catch (e) { return; }
+    if (d.error) { toast(d.error); return loadWatches(); }
+    const rows = d.watches || [];
+    const down = rows.filter(w => w.status === 'down').length;
+    $('watchSummary').textContent = rows.length ? `（${rows.length} 件${down ? '・落ちている ' + down : ''}）` : '';
+    if (down) $('watchBox').open = true;
+    const list = $('watchList'); list.innerHTML = '';
+    for (const w of rows) {
+      const row = document.createElement('div'); row.className = 'small';
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0';
+      const t = document.createElement('span'); t.style.flex = '1';
+      t.textContent = `${WATCH[w.status] || w.status}　${w.name}${w.detail ? '・' + w.detail : ''}${w.checked ? '・' + w.checked.slice(11, 16) : ''}`;
+      const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '外す';
+      del.onclick = () => loadWatches({remove: w.id});
+      row.append(t, del); list.append(row);
+    }
+  }
+  $('watchForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    await loadWatches({target: $('watchTarget').value, name: $('watchName').value});
+    $('watchTarget').value = ''; $('watchName').value = '';
+    loadWatches({check: true}).then(loadTasks);
+  });
+  $('watchCheck').addEventListener('click', () => loadWatches({check: true}).then(loadTasks));
+  loadWatches(); setInterval(() => loadWatches(), 60000);
   loadLinks();
   loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
@@ -1157,11 +1237,20 @@
   // 社員の絵を Live2D のように動く形で出す。揺れの始まりを人ごとにずらし、同じ動きに揃わないようにする
   const puppet = (src) => { const d = (Math.random() * -5).toFixed(2); const a = esc(src); return `<span class="puppet" style="--d:${d}s"><img class="legs" src="${a}" alt=""><img class="body" src="${a}" alt=""><img class="head" src="${a}" alt=""></span>`; };
   // 頭の傾きをマウスに付いてこさせる（近い社員ほどこちらを向く）
+  // マウスが動くたびに全員の位置を測ると重いので、画面の描き替え 1 回につき 1 回だけ測る
+  let lookPending = null;
   document.addEventListener('pointermove', (e) => {
-    document.querySelectorAll('.puppet').forEach((p) => {
-      const r = p.getBoundingClientRect(); if (!r.width) return;
-      const dx = (e.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(e.clientY - r.top) + 200);
-      p.style.setProperty('--look', `${Math.max(-6, Math.min(6, dx * 6)).toFixed(1)}deg`);
+    if (document.body.classList.contains('no-anim') || document.body.classList.contains('no-chara')) return;  // 切ったら計算もしない
+    const first = lookPending === null;
+    lookPending = e;
+    if (!first) return;
+    requestAnimationFrame(() => {
+      const ev = lookPending; lookPending = null;
+      document.querySelectorAll('.puppet').forEach((p) => {
+        const r = p.getBoundingClientRect(); if (!r.width) return;
+        const dx = (ev.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(ev.clientY - r.top) + 200);
+        p.style.setProperty('--look', `${Math.max(-6, Math.min(6, dx * 6)).toFixed(1)}deg`);
+      });
     });
   }, { passive: true });
   const orgNode = (n, depth) => {

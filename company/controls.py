@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import runner, task_links, tasks
+from . import monitor, runner, task_links, tasks
 from .config import ROOT, load_config
 
 TASK_FUNCTIONS: list[dict[str, Any]] = [
@@ -24,7 +24,10 @@ TASK_FUNCTIONS: list[dict[str, Any]] = [
         "description": "会社にタスクを積む。勤務中の社員が優先度の順に拾って片付ける。",
         "parameters": {"type": "object", "properties": {
             "title": {"type": "string", "description": "やること"},
-            "role": {"type": "string", "description": "担当の役職（既定は ceo）"},
+            "kind": {"type": "string", "enum": ["開発", "資料", "調査", "トラブル", "その他"],
+                     "description": "種類。担当を決めなければ種類から決まる（開発 builder、資料 cmo、調査 cto、トラブル ops）"},
+            "night": {"type": "boolean", "description": "夜に回す（夜勤組が日勤の退社後に片付ける）"},
+            "role": {"type": "string", "description": "担当の役職"},
             "note": {"type": "string", "description": "補足"},
             "priority": {"type": "integer", "minimum": 1, "maximum": 3, "description": "1 が急ぎ"}},
             "required": ["title"]},
@@ -47,6 +50,22 @@ TASK_FUNCTIONS: list[dict[str, Any]] = [
         "name": "task_links",
         "description": "つないだ外のタスク管理の一覧（鍵は伏せる）。MCP を持つサービスの道具は <id>__<道具> の名前で別に並ぶ。",
         "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "watch_list",
+        "description": "監視している所（URL、つないだツール）と、今の状態の一覧。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "watch_add",
+        "description": "監視を足す。URL（https://…）か、つないだツールの id。落ちたらトラブル対応のタスクが急ぎで積まれ、昼も夜も先に拾われる。",
+        "parameters": {"type": "object", "properties": {"target": {"type": "string"}, "name": {"type": "string"}},
+                       "required": ["target"]},
+    },
+    {
+        "name": "watch_remove",
+        "description": "監視を外す。",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
     },
     {
         "name": "task_remove",
@@ -145,8 +164,9 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "task_list":
             return {"tasks": tasks.listing(args.get("status"), args.get("role"))}
         if name == "task_add":
-            return tasks.add(args["title"], args.get("role") or "ceo", args.get("note", ""), by="mcp",
-                             priority=args.get("priority", 2))
+            return tasks.add(args["title"], args.get("role") or "", args.get("note", ""), by="mcp",
+                             priority=args.get("priority", 2), kind=args.get("kind") or "その他",
+                             night=bool(args.get("night")))
         if name == "task_update":
             fields = {k: args.get(k) for k in ("title", "role", "note", "priority", "status")}
             return tasks.update(args["id"], **fields)
@@ -154,6 +174,12 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return {"synced": task_links.sync_all()}
         if name == "task_links":
             return {"links": task_links.listing()}
+        if name == "watch_list":
+            return {"watches": monitor.listing()}
+        if name == "watch_add":
+            return monitor.add(args["target"], args.get("name", ""))
+        if name == "watch_remove":
+            return monitor.remove(args["id"])
         if name == "task_remove":
             return tasks.remove(args["id"])
         if name == "read_file":
