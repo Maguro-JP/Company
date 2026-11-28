@@ -191,6 +191,33 @@ _ENGINES: dict[tuple[str, int, int], Any] = {}
 _ENGINE_LOCK = threading.Lock()   # llama.cpp は同時に1つしか動かせない
 
 
+LOAD_RETRIES = 6
+LOAD_WAIT = 3.0
+
+
+def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=None):
+    """取り終えた直後のモデルは、Windows では読めないことがある（ウイルス対策の検査が新しい大きなファイルを掴んでいる間、
+    llama.cpp の「Failed to load model from file」になる。Windows の実走 run 46 で、取り終えて 0.04 秒後に起きた）。
+    最近できたファイルのときだけ、少し待って読み直す。古いファイルの失敗は本当の失敗なので、すぐ返す。"""
+    import time  # noqa: PLC0415
+    sleep = sleep or time.sleep
+    last: Exception | None = None
+    for attempt in range(LOAD_RETRIES):
+        try:
+            return Llama(model_path=str(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False,
+                         use_mmap=True, use_mlock=False)
+        except (ValueError, RuntimeError, OSError) as exc:
+            last = exc
+            try:
+                fresh = time.time() - path.stat().st_mtime < 300
+            except OSError:
+                fresh = False
+            if not fresh or attempt == LOAD_RETRIES - 1:
+                raise
+            sleep(LOAD_WAIT)
+    raise last  # pragma: no cover
+
+
 def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
     try:
         from . import gpu  # noqa: PLC0415
@@ -206,8 +233,7 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
         if key not in _ENGINES:
             _ENGINES.clear()  # メモリを食うので同時に1つだけ保持する
             try:
-                _ENGINES[key] = Llama(model_path=str(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False,
-                                      use_mmap=True, use_mlock=False)
+                _ENGINES[key] = _load_with_retry(Llama, path, n_ctx, n_gpu_layers)
             except (MemoryError, ValueError, RuntimeError, OSError) as exc:
                 # 大きい模型が読めないときは、理由を機械の数字で言う（「動かない」だけでは直せない）
                 from . import hardware  # noqa: PLC0415

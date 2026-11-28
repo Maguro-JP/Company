@@ -236,3 +236,43 @@ class ToolCallParseTest(unittest.TestCase):
         self.assertEqual(before, "考えます。")
         self.assertEqual(call.name, "write_file")
         self.assertIn("x", call.arguments["content"])
+
+
+class LoadRetryTest(unittest.TestCase):
+    """取り終えた直後のモデルが一時的に読めないときは待って読み直し、古いファイルの失敗はすぐ返す。"""
+
+    def _file(self, age: float) -> Path:
+        import os
+        import tempfile
+        import time
+        p = Path(tempfile.mkdtemp()) / "m.gguf"
+        p.write_bytes(b"x")
+        t = time.time() - age
+        os.utime(p, (t, t))
+        return p
+
+    def test_fresh_file_is_retried_until_it_loads(self):
+        calls = []
+
+        def Llama(**kw):
+            calls.append(kw)
+            if len(calls) < 3:
+                raise ValueError("Failed to load model from file")
+            return "engine"
+
+        waits = []
+        self.assertEqual(local_llm._load_with_retry(Llama, self._file(1), 4096, 0, sleep=waits.append), "engine")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(waits), 2)
+
+    def test_old_file_failure_is_not_retried(self):
+        calls = []
+
+        def Llama(**kw):
+            calls.append(kw)
+            raise ValueError("Failed to load model from file")
+
+        with self.assertRaises(ValueError):
+            local_llm._load_with_retry(Llama, self._file(3600), 4096, 0, sleep=lambda s: None)
+        self.assertEqual(len(calls), 1)
+
