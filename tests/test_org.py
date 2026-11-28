@@ -83,3 +83,41 @@ class OrgTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentStaffTest(unittest.TestCase):
+    """課に付いている作業用エージェントには、みな社員の絵がある（会社の画面に並ぶ）。"""
+
+    def test_every_agent_in_the_tree_has_staff_art(self):
+        import json
+        root = Path(__file__).resolve().parents[1]
+        staff = json.loads((root / "ui" / "staff" / "staff.json").read_text(encoding="utf-8"))
+        by_agent = {s["agent"]: s for s in staff if s.get("agent")}
+        agents = {a for _, n in org.walk(org.load()) for a in n.get("agents") or []}
+        self.assertTrue(agents)
+        for a in agents:
+            self.assertIn(a, by_agent, f"作業用エージェント {a} に社員の絵が無い")
+            self.assertTrue((root / "ui" / by_agent[a]["art"].lstrip("/")).exists())
+
+
+class GeneralStaffTest(unittest.TestCase):
+    """子会社と社内の部門には一般社員がいて、クリエイター部門には作る人がそろっている。"""
+
+    def test_staff_ids_have_art_and_creators_are_six(self):
+        import json
+        root = Path(__file__).resolve().parents[1]
+        staff = json.loads((root / "ui" / "staff" / "staff.json").read_text(encoding="utf-8"))
+        by_company = {}
+        for s in staff:
+            if s.get("company"):
+                by_company.setdefault(s["company"], []).append(s)
+        tree = org.load()
+        for trail, n in org.walk(tree):
+            if n.get("staff_id"):
+                self.assertIn(n["staff_id"], by_company, f"{'/'.join(trail)} に社員がいない")
+                for s in by_company[n["staff_id"]]:
+                    self.assertTrue((root / "ui" / s["art"].lstrip("/")).exists(), s["art"])
+        for name in ("検品部門", "セキュリティ部門", "法務部門", "クリエイター部門"):
+            node = next(c for c in tree["children"] if c["name"] == name)
+            self.assertTrue(node.get("staff_id"), name)
+        self.assertEqual(len(by_company["creators"]), 6)

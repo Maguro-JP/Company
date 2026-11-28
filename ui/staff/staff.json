@@ -61,5 +61,152 @@
   "name": "3D 係",
   "role": "3DDesigner で絵を立体にし、書き出す",
   "art": "/staff/model3d.png"
+ },
+ {
+  "agent": "IDEAMAN の常駐ワーカー",
+  "id": "agent-ideaman",
+  "name": "着想係",
+  "role": "裏で考え続けて案を溜める",
+  "art": "/staff/agent-ideaman.png"
+ },
+ {
+  "agent": "作業担当（AAS のセッション）",
+  "id": "agent-aas-worker",
+  "name": "作業担当",
+  "role": "画面で受けた依頼を作業場で書く",
+  "art": "/staff/agent-aas-worker.png"
+ },
+ {
+  "agent": "skill-upkeep のセッション",
+  "id": "agent-skill-upkeep",
+  "name": "スキル直し係",
+  "role": "週 1 回、スキルを作り・直し・配る",
+  "art": "/staff/agent-skill-upkeep.png"
+ },
+ {
+  "agent": "vuln-watch のセッション",
+  "id": "agent-vuln-watch",
+  "name": "見回り係",
+  "role": "週 1 回、脆弱性を見て回る",
+  "art": "/staff/agent-vuln-watch.png"
+ },
+ {
+  "agent": "作画担当",
+  "id": "agent-painter",
+  "name": "作画担当",
+  "role": "頼まれた絵を描き、描き直す",
+  "art": "/staff/agent-painter.png"
+ },
+ {
+  "agent": "作画監督",
+  "id": "agent-art-director",
+  "name": "作画監督",
+  "role": "崩れを見て通す・戻す",
+  "art": "/staff/agent-art-director.png"
+ },
+ {
+  "agent": "checker",
+  "id": "agent-checker",
+  "name": "検品係",
+  "role": "数字で検品する",
+  "art": "/staff/agent-checker.png"
+ },
+ {
+  "company": "fashiondesigner",
+  "id": "fashiondesigner",
+  "name": "服飾係",
+  "role": "服の形を作り、立体に渡す",
+  "art": "/staff/fashiondesigner.png"
+ },
+ {
+  "company": "virtualdesigner",
+  "id": "virtualdesigner",
+  "name": "バーチャル係",
+  "role": "アバターと空間を組む",
+  "art": "/staff/virtualdesigner.png"
+ },
+ {
+  "company": "logodesigner",
+  "id": "logodesigner",
+  "name": "ロゴ係",
+  "role": "ロゴとタグラインを作る",
+  "art": "/staff/logodesigner.png"
+ },
+ {
+  "company": "emblemdesigner",
+  "id": "emblemdesigner",
+  "name": "紋章係",
+  "role": "盾とバッジの紋章を作る",
+  "art": "/staff/emblemdesigner.png"
+ },
+ {
+  "company": "stampmaker",
+  "id": "stampmaker",
+  "name": "印章係",
+  "role": "はんこの印影を作る",
+  "art": "/staff/stampmaker.png"
+ },
+ {
+  "company": "inspection",
+  "id": "inspection",
+  "name": "検品係",
+  "role": "出来た物を数字で見て通す・戻す",
+  "art": "/staff/inspection.png"
+ },
+ {
+  "company": "security",
+  "id": "security",
+  "name": "保安係",
+  "role": "鍵の混入と脆弱性と外への通信を見る",
+  "art": "/staff/security.png"
+ },
+ {
+  "company": "legal",
+  "id": "legal",
+  "name": "法務係",
+  "role": "個人情報・著作権・取引の記録を見る",
+  "art": "/staff/legal.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-illust",
+  "name": "イラストレーター",
+  "role": "キャラクターと一枚絵を描く",
+  "art": "/staff/creator-illust.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-anime",
+  "name": "アニメーター",
+  "role": "絵に動きを付ける",
+  "art": "/staff/creator-anime.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-3d",
+  "name": "3D モデラー",
+  "role": "立体のモデルを作る",
+  "art": "/staff/creator-3d.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-music",
+  "name": "作曲家",
+  "role": "曲と効果音を作る",
+  "art": "/staff/creator-music.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-writer",
+  "name": "シナリオライター",
+  "role": "台本と設定を書く",
+  "art": "/staff/creator-writer.png"
+ },
+ {
+  "company": "creators",
+  "id": "creator-voice",
+  "name": "声優",
+  "role": "台詞を声にする",
+  "art": "/staff/creator-voice.png"
  }
 ]
