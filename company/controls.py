@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import runner, tasks
+from . import runner, task_links, tasks
 from .config import ROOT, load_config
 
 TASK_FUNCTIONS: list[dict[str, Any]] = [
@@ -37,6 +37,16 @@ TASK_FUNCTIONS: list[dict[str, Any]] = [
             "note": {"type": "string"}, "priority": {"type": "integer", "minimum": 1, "maximum": 3},
             "status": {"type": "string", "enum": ["todo", "doing", "done", "failed"]}},
             "required": ["id"]},
+    },
+    {
+        "name": "task_sync",
+        "description": "つないだ外のタスク管理（Todoist、GitHub Issues）から、開いている仕事を会社のタスクに取り込む。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "task_links",
+        "description": "つないだ外のタスク管理の一覧（鍵は伏せる）。MCP を持つサービスの道具は <id>__<道具> の名前で別に並ぶ。",
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "task_remove",
@@ -140,6 +150,10 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "task_update":
             fields = {k: args.get(k) for k in ("title", "role", "note", "priority", "status")}
             return tasks.update(args["id"], **fields)
+        if name == "task_sync":
+            return {"synced": task_links.sync_all()}
+        if name == "task_links":
+            return {"links": task_links.listing()}
         if name == "task_remove":
             return tasks.remove(args["id"])
         if name == "read_file":

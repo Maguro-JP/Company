@@ -67,7 +67,7 @@ def listing(status: str | None = None, role: str | None = None, path: Path | Non
 
 
 def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, Any]:
-    allowed = {"title", "note", "role", "status", "priority", "run_id", "result"}
+    allowed = {"title", "note", "role", "status", "priority", "run_id", "result", "source", "ext_id"}
     if "status" in fields and fields["status"] not in STATUSES:
         return {"error": f"状態は {', '.join(STATUSES)} のどれかです"}
     with _LOCK:
@@ -80,7 +80,18 @@ def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, A
                 row[k] = v
         row["updated"] = _now()
         _save(rows, path)
+    if fields.get("status") == "done" and row.get("source") and path is None:
+        _push_done(row)
     return row
+
+
+def _push_done(row: dict[str, Any]) -> None:
+    """外のタスク管理から来た仕事なら、向こうでも完了にする。失敗しても会社の帳簿は完了のまま。"""
+    from . import task_links  # noqa: PLC0415
+    try:
+        task_links.push_done(row)
+    except Exception as exc:  # noqa: BLE001
+        update(row["id"], path=None, note=(row.get("note", "") + f"\n（向こうを完了にできませんでした: {exc}）")[-2000:])
 
 
 def remove(task_id: str, path: Path | None = None) -> dict[str, Any]:
