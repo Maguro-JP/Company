@@ -473,10 +473,28 @@ def _text_of(result: dict[str, Any]) -> str:
 
 # ---------- 役職の AI に渡す道具 ----------
 
-def toolset() -> dict[str, tuple[ToolSpec, Any]]:
+TOOLSET_TTL = 120.0
+_toolset_cache: list[Any] = [0.0, None, None]
+
+
+def toolset(fresh: bool = False) -> dict[str, tuple[ToolSpec, Any]]:
     """つながっている相手の MCP の道具を、役職の AI の道具にする。名前は <相手>__<道具>。
 
+    一覧を取るには相手の MCP を毎回起こす（数秒かかる）ので、2 分は前の一覧を使い回す。
     一覧が取れない相手は黙って外す（相手が落ちていても会社は回る）。"""
+    import time  # noqa: PLC0415
+    now = time.monotonic()
+    # 相手の顔ぶれや口が変わったら、2 分を待たずに取り直す
+    key = json.dumps([[p["id"], p.get("mcp")] for p in load() if p.get("mcp")], sort_keys=True, default=str)
+    if (not fresh and _toolset_cache[1] is not None and _toolset_cache[2:] == [key]
+            and now - _toolset_cache[0] < TOOLSET_TTL):
+        return _toolset_cache[1]
+    out = _toolset_uncached()
+    _toolset_cache[:] = [now, out, key]
+    return out
+
+
+def _toolset_uncached() -> dict[str, tuple[ToolSpec, Any]]:
     out: dict[str, tuple[ToolSpec, Any]] = {}
     for partner in load():
         mcp = partner.get("mcp")

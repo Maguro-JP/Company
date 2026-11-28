@@ -737,7 +737,7 @@
   const loadHardware = async () => {
     try {
       const h = await api('/api/hardware');
-      $('hwLine').textContent = h.summary;
+      $('hwLine').textContent = h.summary + (h.plan && h.plan.note ? `。今の模型の載せ方: ${h.plan.note}` : '');
       const ge = h.gpu_engine || {};
       $('hwGpu').textContent = ge.message || '';
       if (ge.running) setTimeout(loadHardware, 3000);
@@ -1237,12 +1237,20 @@
   // 社員の絵を Live2D のように動く形で出す。揺れの始まりを人ごとにずらし、同じ動きに揃わないようにする
   const puppet = (src) => { const d = (Math.random() * -5).toFixed(2); const a = esc(src); return `<span class="puppet" style="--d:${d}s"><img class="legs" src="${a}" alt=""><img class="body" src="${a}" alt=""><img class="head" src="${a}" alt=""></span>`; };
   // 頭の傾きをマウスに付いてこさせる（近い社員ほどこちらを向く）
+  // マウスが動くたびに全員の位置を測ると重いので、画面の描き替え 1 回につき 1 回だけ測る
+  let lookPending = null;
   document.addEventListener('pointermove', (e) => {
     if (document.body.classList.contains('no-anim') || document.body.classList.contains('no-chara')) return;  // 切ったら計算もしない
-    document.querySelectorAll('.puppet').forEach((p) => {
-      const r = p.getBoundingClientRect(); if (!r.width) return;
-      const dx = (e.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(e.clientY - r.top) + 200);
-      p.style.setProperty('--look', `${Math.max(-6, Math.min(6, dx * 6)).toFixed(1)}deg`);
+    const first = lookPending === null;
+    lookPending = e;
+    if (!first) return;
+    requestAnimationFrame(() => {
+      const ev = lookPending; lookPending = null;
+      document.querySelectorAll('.puppet').forEach((p) => {
+        const r = p.getBoundingClientRect(); if (!r.width) return;
+        const dx = (ev.clientX - (r.left + r.width / 2)) / Math.max(200, Math.abs(ev.clientY - r.top) + 200);
+        p.style.setProperty('--look', `${Math.max(-6, Math.min(6, dx * 6)).toFixed(1)}deg`);
+      });
     });
   }, { passive: true });
   const orgNode = (n, depth) => {

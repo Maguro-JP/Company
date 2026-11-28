@@ -10,12 +10,48 @@ class HardwareTest(unittest.TestCase):
         self.assertIn("summary", st)
         self.assertTrue(st["summary"])
 
-    def test_fit_says_why_a_big_model_does_not_fit(self):
+    def test_big_model_runs_from_disk_instead_of_refusing(self):
+        # 以前は断っていた。今はメモリを超える模型も重みをディスクから読んで動かす（遅いと言う）
         mem = {"total": 8 * hardware.GB, "free": 6 * hardware.GB}
         f = hardware.fit(19_851_335_872, 8192, mem, [], "cpu")
-        self.assertFalse(f["fits"])
-        self.assertIn("入りません", f["note"])
-        self.assertIn("Strata", f["note"])
+        self.assertTrue(f["fits"])
+        self.assertTrue(f["slow"])
+        self.assertIn("ディスク", f["note"])
+
+    def test_plan_splits_layers_between_gpu_and_cpu(self):
+        mem = {"total": 32 * hardware.GB, "free": 24 * hardware.GB}
+        g = [{"name": "RTX", "vram_total": 12 * hardware.GB, "vram_free": 11 * hardware.GB}]
+        p = hardware.plan(19_851_335_872, 64, 8192, mem, g, "cuda")  # 32B q4 は約 18.5 GB
+        self.assertEqual(p["where"], "split")
+        self.assertTrue(0 < p["n_gpu_layers"] < 64)
+        self.assertTrue(p["kv_q8"] and p["flash_attn"])
+        small = hardware.plan(2_000_000_000, 36, 8192, mem, g, "cuda")
+        self.assertEqual((small["where"], small["n_gpu_layers"]), ("gpu", -1))
+        cpu = hardware.plan(2_000_000_000, 36, 8192, mem, [], "cpu")
+        self.assertEqual((cpu["where"], cpu["n_gpu_layers"], cpu["kv_q8"]), ("cpu", 0, False))
+
+    def test_plan_shrinks_context_when_tight(self):
+        mem = {"total": 6 * hardware.GB, "free": 5 * hardware.GB}
+        p = hardware.plan(4_500_000_000, 28, 8192, mem, [], "cpu")
+        self.assertEqual(p["n_ctx"], 4096)
+
+    def test_gguf_block_count_reads_header_only(self):
+        import struct
+        import tempfile
+        from pathlib import Path
+
+        def s(x):
+            b = x.encode()
+            return struct.pack("<Q", len(b)) + b
+        body = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
+        body += s("general.name") + struct.pack("<I", 8) + s("qwen")
+        body += s("tokenizer.list") + struct.pack("<IIQ", 9, 4, 2) + struct.pack("<II", 1, 2)
+        body += s("qwen2.block_count") + struct.pack("<II", 4, 36)
+        p = Path(tempfile.mkdtemp()) / "m.gguf"
+        p.write_bytes(body + b"\0" * 64)
+        self.assertEqual(hardware.gguf_block_count(p), 36)
+        p.write_bytes(b"NOPE")
+        self.assertIsNone(hardware.gguf_block_count(p))
 
     def test_fit_warns_when_free_memory_is_short(self):
         mem = {"total": 16 * hardware.GB, "free": 2 * hardware.GB}

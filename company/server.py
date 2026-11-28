@@ -103,7 +103,7 @@ def api_hardware() -> dict[str, Any]:
     """この機械の力（メモリ、GPU、内蔵エンジンの版）と、入る中で一番大きい模型。"""
     from . import hardware  # noqa: PLC0415
     ctx = int(runner.load_settings().get("context", 8192) or 8192)
-    return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
+    return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx), "plan": dict(local_llm.LAST_PLAN)}
 
 
 @app.on_event("startup")

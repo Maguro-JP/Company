@@ -110,6 +110,7 @@ def _register_mcp(link: dict[str, Any]) -> None:
     entries.append({"id": link["id"], "name": link["name"], "kind": "task", "mcp": mcp,
                     "description": "外のタスク管理。道具は社員と Company の /mcp から使える"})
     partners.save_extra(entries)
+    partners._toolset_cache[1] = None  # 新しい道具をすぐ見せる
 
 
 def _unregister_mcp(link_id: str) -> None:
@@ -117,6 +118,7 @@ def _unregister_mcp(link_id: str) -> None:
     left = [e for e in entries if e.get("id") != link_id]
     if len(left) != len(entries):
         partners.save_extra(left)
+        partners._toolset_cache[1] = None
 
 
 def _partner_extra() -> list[dict[str, Any]]:

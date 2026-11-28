@@ -276,3 +276,12 @@ class LoadRetryTest(unittest.TestCase):
             local_llm._load_with_retry(Llama, self._file(3600), 4096, 0, sleep=lambda s: None)
         self.assertEqual(len(calls), 1)
 
+
+class IdleUnloadTest(unittest.TestCase):
+    def test_unloads_only_after_idle(self):
+        local_llm._ENGINES[("m", 1, 1)] = object()
+        local_llm._last_used[0] = 1000.0
+        self.assertFalse(local_llm.unload_if_idle(1000.0 + 60))
+        self.assertTrue(local_llm.unload_if_idle(1000.0 + local_llm.IDLE_UNLOAD_SEC + 1))
+        self.assertEqual(local_llm._ENGINES, {})
+
