@@ -8,8 +8,42 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import runner
+from . import runner, tasks
 from .config import ROOT, load_config
+
+TASK_FUNCTIONS: list[dict[str, Any]] = [
+    {
+        "name": "task_list",
+        "description": "会社のタスクの一覧を返す。status（todo/doing/done/failed）と role で絞れる。",
+        "parameters": {"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["todo", "doing", "done", "failed"]},
+            "role": {"type": "string"}}},
+    },
+    {
+        "name": "task_add",
+        "description": "会社にタスクを積む。勤務中の社員が優先度の順に拾って片付ける。",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string", "description": "やること"},
+            "role": {"type": "string", "description": "担当の役職（既定は ceo）"},
+            "note": {"type": "string", "description": "補足"},
+            "priority": {"type": "integer", "minimum": 1, "maximum": 3, "description": "1 が急ぎ"}},
+            "required": ["title"]},
+    },
+    {
+        "name": "task_update",
+        "description": "タスクの題・担当・状態・優先度を変える。状態を done にすれば完了。",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"}, "title": {"type": "string"}, "role": {"type": "string"},
+            "note": {"type": "string"}, "priority": {"type": "integer", "minimum": 1, "maximum": 3},
+            "status": {"type": "string", "enum": ["todo", "doing", "done", "failed"]}},
+            "required": ["id"]},
+    },
+    {
+        "name": "task_remove",
+        "description": "タスクを消す。",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    },
+]
 
 FUNCTIONS: list[dict[str, Any]] = [
     {
@@ -61,6 +95,7 @@ FUNCTIONS: list[dict[str, Any]] = [
         },
     },
 ]
+FUNCTIONS += TASK_FUNCTIONS  # MCP と Gemini の両方から、画面と同じタスクの帳簿を触れるようにする
 
 EVENT_TYPES_FOR_SUMMARY = ("text", "tool_call", "status", "error", "role_start", "role_end")
 
@@ -97,6 +132,16 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 for e in run.events if e["type"] in EVENT_TYPES_FOR_SUMMARY
             ]
             return {**run.summary(), "events": events}
+        if name == "task_list":
+            return {"tasks": tasks.listing(args.get("status"), args.get("role"))}
+        if name == "task_add":
+            return tasks.add(args["title"], args.get("role") or "ceo", args.get("note", ""), by="mcp",
+                             priority=args.get("priority", 2))
+        if name == "task_update":
+            fields = {k: args.get(k) for k in ("title", "role", "note", "priority", "status")}
+            return tasks.update(args["id"], **fields)
+        if name == "task_remove":
+            return tasks.remove(args["id"])
         if name == "read_file":
             return read_repo_file(args["path"])
         return {"error": f"未知の関数です: {name}"}

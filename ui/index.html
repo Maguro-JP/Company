@@ -381,6 +381,20 @@
 <!-- 会社 -->
 <div class="view" id="view-company">
   <div class="company-wrap">
+    <section id="tasksPanel" style="margin-bottom:20px">
+      <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
+        <h2 style="margin:0;font-size:16px;font-weight:600">タスク</h2>
+        <span class="small" id="tasksSummary"></span>
+      </div>
+      <form id="taskForm" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <input id="taskTitle" placeholder="やることを書いて Enter（勤務中の社員が拾います）" style="flex:1;min-width:200px;width:auto">
+        <select id="taskRole" title="担当" style="width:auto"></select>
+        <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
+        <button class="btn primary" type="submit">積む</button>
+      </form>
+      <div class="small muted" id="tasksEmpty">まだタスクがありません。やってほしいことを書いて「積む」を押すと、勤務中の社員が優先度の順に拾います。</div>
+      <div id="tasksList"></div>
+    </section>
     <section id="ideasPanel" style="margin-bottom:20px">
       <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
         <h2 style="margin:0;font-size:16px;font-weight:600">アイデアと提案（企画部門）</h2>
@@ -1042,6 +1056,44 @@
   }
   $('workBtn').addEventListener('click', () => workday({enabled: !$('workBtn').dataset.enabled}));
   workday(); setInterval(workday, 30000);
+  const PRI = {1: '急ぎ', 2: 'ふつう', 3: 'あとで'};
+  async function loadTasks() {
+    let d;
+    try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
+    const sel = $('taskRole');
+    if (!sel.options.length) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    const list = $('tasksList'); list.innerHTML = '';
+    $('tasksEmpty').style.display = d.tasks.length ? 'none' : '';
+    const n = s => d.tasks.filter(t => t.status === s).length;
+    $('tasksSummary').textContent = d.tasks.length ? `未着手 ${n('todo')}・作業中 ${n('doing')}・完了 ${n('done')}` : '';
+    for (const t of d.tasks) {
+      const row = document.createElement('div');
+      row.className = 'card'; row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 10px;margin-bottom:4px';
+      const done = t.status === 'done';
+      const box = document.createElement('input'); box.type = 'checkbox'; box.checked = done;
+      box.title = done ? '未着手に戻す' : '完了にする';
+      box.onchange = () => taskPost(t.id, {status: box.checked ? 'done' : 'todo'});
+      const txt = document.createElement('div'); txt.style.flex = '1';
+      txt.innerHTML = `<div style="${done ? 'text-decoration:line-through;opacity:.6' : ''}"></div><div class="small muted"></div>`;
+      txt.firstChild.textContent = t.title;
+      txt.lastChild.textContent = `${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
+      const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '消す';
+      del.onclick = () => taskPost(t.id, {remove: true});
+      row.append(box, txt, del); list.append(row);
+    }
+  }
+  async function taskPost(id, body) {
+    await fetch('/api/tasks/' + id, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    loadTasks();
+  }
+  $('taskForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const title = $('taskTitle').value.trim(); if (!title) return;
+    await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({title, role: $('taskRole').value, priority: +$('taskPri').value})});
+    $('taskTitle').value = ''; loadTasks();
+  });
+  loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 
   // ---------- 会社の形 ----------

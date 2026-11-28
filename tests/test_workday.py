@@ -22,6 +22,8 @@ class NextJobTest(unittest.TestCase):
         day.morning_done = True
         job = workday.next_job(at(10), day, [{"id": "a", "text": "案", "role": "cfo"}], False)
         self.assertEqual((job["kind"], job["target"]), ("idea", "cfo"))
+        job = workday.next_job(at(10), day, [], False, {"id": "t", "title": "タスク", "role": "ops"})
+        self.assertEqual((job["kind"], job["target"]), ("task", "ops"))
         self.assertEqual(workday.next_job(at(10), day, [], False)["kind"], "ideas")
         day.ideas_done = True
         self.assertEqual(workday.next_job(at(11), day, [], False)["target"], "build")

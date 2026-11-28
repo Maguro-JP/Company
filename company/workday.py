@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import ideas, runner
+from . import ideas, runner, tasks
 
 START_HOUR = 9
 END_HOUR = 18
@@ -36,7 +36,7 @@ class Day:
 
 
 def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
-             start: int = START_HOUR, end: int = END_HOUR) -> dict[str, Any] | None:
+             todo: dict[str, Any] | None = None, start: int = START_HOUR, end: int = END_HOUR) -> dict[str, Any] | None:
     """今やる仕事を 1 つ選ぶ。人の一日と同じ順にする: 朝会、頼まれた仕事、自分で見つけた仕事。"""
     day.reset(now.date().isoformat())
     if now.hour < start:
@@ -56,6 +56,9 @@ def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
         row = adopted[0]
         return {"kind": "idea", "target": row.get("role") or "ceo", "id": row["id"],
                 "label": f"採用された案に取り組んでいます: {row['text'][:40]}"}
+    if todo:
+        return {"kind": "task", "target": todo["role"], "id": todo["id"],
+                "label": f"タスクに取り組んでいます: {todo['title'][:40]}"}
     if not day.ideas_done:
         return {"kind": "ideas", "label": "次の仕事の種を企画部門で探しています", "mark": "ideas"}
     return {"kind": "cycle", "target": "build", "label": "次の一手を決めて作っています"}
@@ -79,6 +82,10 @@ def _do(job: dict[str, Any], day: Day) -> None:
         run = runner.start_role(job["target"], instruction)
         row["status"] = "done"
         ideas._save(rows)
+    elif job["kind"] == "task":
+        row = next(r for r in tasks.listing("todo") if r["id"] == job["id"])
+        run = runner.start_role(job["target"], tasks.instruction_for(row))
+        tasks.update(row["id"], status="doing", run_id=run.id)
     else:
         run = runner.start_cycle(job["target"])
     day.run_id = run.id
@@ -101,12 +108,13 @@ class Workday:
             self.day.state = "休業中（オーナーが止めています）"
             return
         now = self.clock()
+        tasks.sync({r.id: r for r in runner.REGISTRY.all()})
         was_busy = self.busy()
         if not was_busy and self.current:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
-        job = next_job(now, self.day, _adopted(), was_busy)
+        job = next_job(now, self.day, _adopted(), was_busy, tasks.next_todo())
         if job is None:
             return
         self.current = job["label"]

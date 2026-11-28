@@ -122,6 +122,27 @@ def set_workday(body: dict[str, Any]) -> dict[str, Any]:
     return workday.WORKDAY.status()
 
 
+@app.get("/api/tasks")
+def get_tasks() -> dict[str, Any]:
+    from . import tasks  # noqa: PLC0415
+    return {"tasks": tasks.listing(), "labels": tasks.LABELS, "roles": runner.list_roles()}
+
+
+@app.post("/api/tasks")
+def post_task(body: dict[str, Any]) -> dict[str, Any]:
+    from . import tasks  # noqa: PLC0415
+    return tasks.add(body.get("title", ""), body.get("role") or "ceo", body.get("note", ""),
+                     priority=body.get("priority", 2))
+
+
+@app.post("/api/tasks/{task_id}")
+def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    from . import tasks  # noqa: PLC0415
+    if body.get("remove"):
+        return tasks.remove(task_id)
+    return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+
+
 @app.get("/api/ideas")
 def api_ideas(limit: int = 50) -> dict[str, Any]:
     """溜まっているアイデアと提案（新しい順）。"""

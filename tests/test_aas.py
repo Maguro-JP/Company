@@ -63,7 +63,7 @@ class AasMcpClientTest(unittest.TestCase):
 
         listed = self._rpc("tools/list", {}, session=session).json()["result"]["tools"]
         names = {t["name"] for t in listed}
-        self.assertEqual(names, {"list_roles", "start_cycle", "start_role", "get_run", "stop_run", "read_file"})
+        self.assertEqual(names, {"list_roles", "start_cycle", "start_role", "get_run", "stop_run", "read_file", "task_list", "task_add", "task_update", "task_remove"})
         self.assertIn("inputSchema", listed[0])
 
         called = self._rpc("tools/call", {"name": "list_roles", "arguments": {}}, session=session).json()["result"]
