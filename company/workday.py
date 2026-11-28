@@ -16,7 +16,11 @@ from . import ideas, runner, task_links, tasks
 START_HOUR = 9
 END_HOUR = 18
 REST_MINUTES = 30
-FIRST_DELAY = 600  # 起動直後はオーナーの操作を先に受ける
+FIRST_DELAY = 600
+# 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに手の掛かる作業（作る、直す、見回る）を受け持ち、
+# 判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
+NIGHT_ROLES = ("builder", "cto", "ops")
+NIGHT_BUILDS = 2  # 夜通し回し続けて朝に読み切れない量を残さないため  # 起動直後はオーナーの操作を先に受ける
 
 
 class Day:
@@ -28,6 +32,9 @@ class Day:
         self.rest_until: datetime | None = None
         self.state = "出社前"
         self.run_id: str | None = None
+        self.night = ""
+        self.night_builds = 0
+        self.night_log: list[str] = []
 
     def reset(self, today: str) -> None:
         if self.date != today:
@@ -36,15 +43,15 @@ class Day:
 
 
 def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
-             todo: dict[str, Any] | None = None, start: int = START_HOUR, end: int = END_HOUR) -> dict[str, Any] | None:
+             todo: dict[str, Any] | None = None, start: int = START_HOUR, end: int = END_HOUR,
+             night_todo: dict[str, Any] | None = None, night_enabled: bool = True) -> dict[str, Any] | None:
     """今やる仕事を 1 つ選ぶ。人の一日と同じ順にする: 朝会、頼まれた仕事、自分で見つけた仕事。"""
-    day.reset(now.date().isoformat())
+    if start <= now.hour < end:
+        day.reset(now.date().isoformat())
     if now.hour < start:
-        day.state = "出社前"
-        return None
+        return _night_job(now, day, busy, night_todo, night_enabled)
     if now.hour >= end:
-        day.state = "退社しました"
-        return None
+        return _night_job(now, day, busy, night_todo, night_enabled)
     if busy:
         return None
     if day.rest_until and now < day.rest_until:
@@ -64,11 +71,36 @@ def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
     return {"kind": "cycle", "target": "build", "label": "次の一手を決めて作っています"}
 
 
+def _night_job(now: datetime, day: Day, busy: bool, todo: dict[str, Any] | None,
+               enabled: bool) -> dict[str, Any] | None:
+    """日勤が帰ったあとの夜勤組の仕事。夜をまたいでも同じ夜として数える。"""
+    if not enabled:
+        day.state = "退社しました（夜勤なし）" if now.hour >= END_HOUR else "出社前"
+        return None
+    night = (now - timedelta(hours=END_HOUR)).date().isoformat() if now.hour < START_HOUR else now.date().isoformat()
+    if day.night != night:
+        day.night, day.night_builds = night, 0
+    if busy:
+        return None
+    if day.rest_until and now < day.rest_until:
+        day.state = f"夜勤: 休憩中（{day.rest_until:%H:%M} に戻ります）"
+        return None
+    if todo:
+        return {"kind": "task", "target": todo["role"], "id": todo["id"], "night": True,
+                "label": f"夜勤: タスクに取り組んでいます: {todo['title'][:40]}"}
+    if day.night_builds < NIGHT_BUILDS:
+        return {"kind": "cycle", "target": "build", "night": True, "label": "夜勤: 次の一手を作っています"}
+    day.state = "夜勤: 見回り中（外のタスク管理を見て、急ぎが来たら拾います）"
+    return None
+
+
 def _adopted() -> list[dict[str, Any]]:
     return [r for r in ideas._load() if r.get("status") == "adopted"]
 
 
 def _do(job: dict[str, Any], day: Day) -> None:
+    if job.get("night") and job["kind"] == "cycle":
+        day.night_builds += 1
     if job.get("mark") == "morning":
         day.morning_done = True
     if job["kind"] == "ideas":
@@ -96,6 +128,7 @@ class Workday:
         self.clock = clock
         self.day = Day()
         self.enabled = True
+        self.night_enabled = True
         self.current: str | None = None
         self.log: list[str] = []
         self._thread: threading.Thread | None = None
@@ -116,7 +149,9 @@ class Workday:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
-        job = next_job(now, self.day, _adopted(), was_busy, tasks.next_todo())
+        night_todo = next((t for t in tasks.listing("todo") if t["role"] in NIGHT_ROLES), None)
+        job = next_job(now, self.day, _adopted(), was_busy, tasks.next_todo(),
+                       night_todo=night_todo, night_enabled=self.night_enabled)
         if job is None:
             return
         self.current = job["label"]
@@ -147,8 +182,9 @@ class Workday:
         self._thread.start()
 
     def status(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "state": self.day.state, "log": self.log[-10:],
-                "hours": f"{START_HOUR}:00〜{END_HOUR}:00"}
+        return {"enabled": self.enabled, "night_enabled": self.night_enabled, "state": self.day.state,
+                "log": self.log[-10:], "hours": f"{START_HOUR}:00〜{END_HOUR}:00",
+                "night": f"{END_HOUR}:00〜{START_HOUR}:00（{'・'.join(NIGHT_ROLES)}）"}
 
 
 WORKDAY = Workday()
