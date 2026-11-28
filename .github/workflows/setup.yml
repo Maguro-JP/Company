@@ -103,20 +103,42 @@ jobs:
           $bmp.Save("$env:GITHUB_WORKSPACE\window.png")
           # ここから先が「本当に動くか」。入って開くだけでは分からない（ユーザーの機械では開いても動かなかった）
           $json = @{ "Content-Type" = "application/json" }
-          Invoke-RestMethod -Method Post "$url/api/settings" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-1.5b","max_turns":4,"context":4096,"gpu_layers":0}' | Out-Null
-          Invoke-RestMethod -Method Post "$url/api/download" -Headers $json -Body '{"model_id":"qwen2.5-coder-1.5b"}' | Out-Null
+          Invoke-RestMethod -Method Post "$url/api/settings" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-3b","max_turns":4,"context":4096,"gpu_layers":0}' | Out-Null
+          Invoke-RestMethod -Method Post "$url/api/download" -Headers $json -Body '{"model_id":"qwen2.5-coder-3b"}' | Out-Null
           $got = $false
           foreach ($i in 1..180) {
             Start-Sleep -Seconds 5
             $models = Invoke-RestMethod "$url/api/models?provider=builtin"
-            $m = $models.catalog | Where-Object { $_.id -eq "qwen2.5-coder-1.5b" }
+            $m = $models.catalog | Where-Object { $_.id -eq "qwen2.5-coder-3b" }
             if ($m -and $m.downloaded) { $got = $true; break }
           }
           if (-not $got) { throw "模型を取れない（C:\LLM\gguf に置けていない）" }
           "model: " + (Get-ChildItem "C:\LLM\gguf" | ForEach-Object { $_.Name + " " + $_.Length }) -join ", "
-          $c = Invoke-RestMethod -Method Post "$url/api/check" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-1.5b"}'
+          $c = Invoke-RestMethod -Method Post "$url/api/check" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-3b"}'
           "check: " + ($c | ConvertTo-Json -Compress)
           if ($c.error) { throw "内蔵の模型が答えない: $($c.error)" }
+          # 機械の力と手元のエンジン: Windows でメモリが取れ、模型ごとに入る/入らないが付き、エンジンの検出が落ちない
+          $hw = Invoke-RestMethod "$url/api/hardware"
+          "hardware: " + $hw.summary + " / recommended=" + $hw.recommended
+          if (-not $hw.memory.total -or $hw.memory.total -lt 1GB) { throw "メモリの量が取れていない（GlobalMemoryStatusEx）" }
+          $cat = (Invoke-RestMethod "$url/api/models?provider=builtin").catalog
+          $cat | ForEach-Object { "fit: " + $_.id + " " + $_.fit.fits + " " + $_.fit.note }
+          if (@($cat | Where-Object { $null -eq $_.fit }).Count -gt 0) { throw "入る/入らないの付いていない模型がある" }
+          $en = Invoke-RestMethod "$url/api/engines"
+          "engines: " + (@($en.engines) | ForEach-Object { $_.id }) -join ","
+          # GPU 版の内蔵エンジン: ランナーに GPU は無いので取らない。取り先が生きていて大きさが合うことと、CPU 版のまま動くことを見る
+          $gp = Invoke-RestMethod "$url/api/gpu?check=true"
+          "gpu: supported=" + $gp.supported + " installed=" + $gp.installed + " active=" + $gp.active
+          $gp.sources | ForEach-Object { "gpu-source: " + $_.name + " ok=" + $_.ok + " " + $_.remote_bytes + " " + $_.error }
+          if (-not $gp.supported) { throw "この Windows で GPU 版が対象外になっている" }
+          if (@($gp.sources | Where-Object { -not $_.ok }).Count -gt 0) { throw "GPU 版の取り先が死んでいるか大きさが違う" }
+          # 声で指示する: Windows の音声認識（System.Speech）が呼べるか。ランナーにはマイクが無いので、音の代わりに文を入れて認識の経路だけ通す
+          $v = Invoke-RestMethod "$url/api/voice"
+          "voice: " + ($v | ConvertTo-Json -Compress)
+          if ($v.recognizers.Count -eq 0) { throw "音声認識の認識器が 1 つも無い（System.Speech を呼べていない）" }
+          $vt = & "$env:ProgramFiles\Company\python\python.exe" -c "from company import voice; import json; lang=voice.status()['recognizers'][0]; print(json.dumps(voice.listen(emulate=('会社の状態を教えて' if lang.startswith('ja') else 'tell me the company status'), lang=lang), ensure_ascii=False))"
+          "voice-emulate: $vt"
+          if ($vt -notmatch '"text": "[^"]+"') { throw "模擬の音声認識が文を返さない: $vt" }
           $run = Invoke-RestMethod -Method Post "$url/api/runs" -Headers $json -Body '{"kind":"role","target":"ceo","instruction":"会社の状態を 1 行で言うだけでよい。ファイルは書かない。"}'
           $done = $false
           foreach ($i in 1..120) {
@@ -130,6 +152,9 @@ jobs:
           $texts = @($r.events | Where-Object { $_.type -eq "text" } | ForEach-Object { $_.text })
           if (-not $texts) { throw "役職が本文を 1 つも出していない" }
           if ($texts -join "`n" -match "<tool_call>") { throw "役職の答えに道具の形が混ざっている（指示を守れていない）" }
+          if ($texts -join "`n" -match "直近の実測値|守るべきガードレール|会社（要点だけ）|オーナーの指示（これだけをやる）") { throw "役職の答えに文脈の書き写しが混ざっている（指示を守れていない）" }
+          $last = $texts[-1]
+          if ($last -match '^\s*\{.*"name"' -or $last.Trim().Length -lt 8) { throw "役職の最後の答えが文になっていない（道具の形か空）: $last" }
           $csv = "$env:ProgramData\Company\data\runs.csv"
           if (-not (Test-Path $csv)) { throw "data\runs.csv が無い（実走の記録が残っていない）" }
           Get-Content $csv
@@ -181,4 +206,4 @@ jobs:
           tag="v$(cat VERSION)"
           gh release view "$tag" >/dev/null 2>&1 && { echo "$tag は公開済み"; exit 0; }
           gh release create "$tag" dist/Company-Setup.exe --target "$GITHUB_SHA" --title "Company $tag" \
-            --notes "Company-Setup.exe を実行して入れます（管理者の権限を求められます）。プログラムは Program Files、作業場は ProgramData\\Company、模型は C:\\LLM\\gguf に置かれます。初回は右パネルからモデルを取得してください。更新は右パネルの「更新を確かめる」から。"
+            --notes "Company-Setup.exe を実行して入れます（管理者の権限を求められます）。プログラムは Program Files、作業場は ProgramData\\Company、模型は C:\\LLM\\gguf に置かれます。初回は「設定」の「AI とモデル」からモデルを取得してください。更新は「設定」の「このアプリ」の「更新を確かめる」から。"

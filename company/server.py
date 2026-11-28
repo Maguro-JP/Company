@@ -69,6 +69,22 @@ class SettingsPatch(BaseModel):
     gpu_layers: int | None = None
 
 
+@app.get("/api/voice")
+def api_voice_status() -> dict[str, Any]:
+    """声で指示できるか（Windows の音声認識が入っているか）。"""
+    from . import voice  # noqa: PLC0415
+    return voice.status()
+
+
+@app.post("/api/voice/listen")
+async def api_voice_listen(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """マイクから 1 回分を聞き取る。認識は別のスレッドで行い、画面は待てる。"""
+    import asyncio  # noqa: PLC0415
+    from . import voice  # noqa: PLC0415
+    seconds = int((body or {}).get("seconds") or 15)
+    return await asyncio.to_thread(voice.listen, seconds)
+
+
 @app.post("/api/settings")
 def update_settings(patch: SettingsPatch) -> dict[str, Any]:
     return runner.save_settings(patch.model_dump(exclude_none=True))
@@ -79,11 +95,66 @@ def providers() -> dict[str, Any]:
     return {"providers": provider_catalog()}
 
 
+@app.get("/api/hardware")
+def api_hardware() -> dict[str, Any]:
+    """この機械の力（メモリ、GPU、内蔵エンジンの版）と、入る中で一番大きい模型。"""
+    from . import hardware  # noqa: PLC0415
+    ctx = int(runner.load_settings().get("context", 8192) or 8192)
+    return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
+
+
+@app.get("/api/ideas")
+def api_ideas(limit: int = 50) -> dict[str, Any]:
+    """溜まっているアイデアと提案（新しい順）。"""
+    from . import ideas  # noqa: PLC0415
+    return {"ideas": ideas.listing(limit)}
+
+
+@app.post("/api/ideas")
+async def api_ideas_generate(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """アイデアと提案を出す。IDEAMAN がつながれば溜まった案を、無ければ会社の状態と材料から出す。"""
+    import asyncio  # noqa: PLC0415
+    from . import ideas  # noqa: PLC0415
+    count = int((body or {}).get("count") or 5)
+    return await asyncio.to_thread(ideas.generate, max(1, min(count, 20)))
+
+
+@app.post("/api/ideas/{idea_id}/rate")
+def api_ideas_rate(idea_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    from . import ideas  # noqa: PLC0415
+    return ideas.rate(idea_id, int(body.get("score", 0)))
+
+
+@app.post("/api/ideas/{idea_id}/adopt")
+def api_ideas_adopt(idea_id: str) -> dict[str, Any]:
+    from . import ideas  # noqa: PLC0415
+    return ideas.adopt(idea_id)
+
+
+@app.get("/api/gpu")
+def api_gpu(check: bool = False) -> dict[str, Any]:
+    """内蔵エンジンの GPU 版の状態。check=true で取り先が生きているかも見る（取らない）。"""
+    from . import gpu  # noqa: PLC0415
+    out = {**gpu.state(), "message": gpu.message()}
+    if check:
+        out["sources"] = gpu.check_sources()
+    return out
+
+
+@app.get("/api/engines")
+async def api_engines() -> dict[str, Any]:
+    """手元で動いている AI のエンジン（Strata、Ollama、LM Studio、AdaptiveAIStudio）。URL を書かずに「使う」で選べる。"""
+    import asyncio  # noqa: PLC0415
+    from . import engines  # noqa: PLC0415
+    return {"engines": await asyncio.to_thread(engines.detect)}
+
+
 @app.get("/api/models")
-def models(provider: str, base_url: str = "", api_key: str = "") -> dict[str, Any]:
+def models(provider: str, base_url: str = "", api_key: str = "", context: int = 0) -> dict[str, Any]:
     if provider == "builtin":
-        return {"models": [m["id"] for m in local_llm.list_models() if m["downloaded"]],
-                "catalog": local_llm.list_models()}
+        ctx = int(context or runner.load_settings().get("context", 8192) or 8192)
+        catalog = local_llm.list_models(ctx)
+        return {"models": [m["id"] for m in catalog if m["downloaded"]], "catalog": catalog}
     try:
         # モデル名は一覧取得に不要なのでダミーを入れる
         p = make_provider({"provider": provider, "base_url": base_url, "api_key": api_key, "model": "-"})

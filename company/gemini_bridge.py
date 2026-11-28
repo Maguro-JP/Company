@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
     if not api_key:
-        print("GEMINI_API_KEY を設定するか、アプリの右パネルで AI Studio のキーを保存してください。", file=sys.stderr)
+        print("GEMINI_API_KEY を設定するか、アプリの「設定」で AI Studio のキーを保存してください。", file=sys.stderr)
         return 1
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
     app_url = os.environ.get("COMPANY_URL", "http://127.0.0.1:8765")

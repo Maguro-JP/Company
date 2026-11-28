@@ -82,6 +82,19 @@ def find_netvision_mcp() -> dict[str, Any] | None:
     return None
 
 
+def find_ideaman_mcp() -> dict[str, Any] | None:
+    """IDEAMAN の MCP（python -m ideaman.mcp_server）の起こし方を、ユーザーに聞かずに探す。
+    clone した置き場の .venv の Python を先に使い、無ければ今の Python で起こす。"""
+    env = os.environ
+    roots = [env.get("IDEAMAN_HOME", ""), str(Path.home() / "IDEAMAN"), str(Path.home() / "maguro-jp" / "ideaman"),
+             str(Path.home() / "src" / "IDEAMAN"), str(Path((env.get("SystemDrive") or "C:") + "\\") / "IDEAMAN")]
+    for root in roots:
+        if root and (Path(root) / "ideaman" / "mcp_server.py").exists():
+            py = _first_existing([str(Path(root) / ".venv" / "Scripts" / "python.exe"), str(Path(root) / ".venv" / "bin" / "python")]) or sys.executable
+            return {"command": [py, "-m", "ideaman.mcp_server"], "cwd": root}
+    return None
+
+
 def aas_installed() -> bool:
     """AdaptiveAIStudio が入っているか（置き場の鍵か、設定の置き場があるか）。"""
     return bool(_reg_install_dir("AdaptiveAIStudio")) or aas_config_path().parent.exists()
@@ -90,12 +103,12 @@ def aas_installed() -> bool:
 # 部門 → 部署の席。役職の AI からは <id>__<道具> で見える。部署が増えたらここに 1 行足す
 PLANNED_SEATS: tuple[tuple[str, str, str, str], ...] = (
     # (id, 部門, 部署, 仕事の単位)
-    ("character_design", "ビジュアル", "キャラクターデザイン", "設定画、色指定、三面図"),
-    ("illustration", "ビジュアル", "作画", "チャットで頼んで描く、描き直し"),
-    ("art_check", "ビジュアル", "検品（絵）", "崩れを数字で見る、通す・戻す"),
-    ("sprite", "ビジュアル", "スプライト・アニメ", "ドット絵、歩き・待機のコマ"),
-    ("background_art", "ビジュアル", "背景・美術", "背景、小物、舞台"),
-    ("ui_art", "ビジュアル", "UI・アイコン", "アプリの画面の絵、アイコン"),
+    ("character_design", "アトリエ", "キャラクターデザイン", "設定画、色指定、三面図"),
+    ("illustration", "アトリエ", "作画", "チャットで頼んで描く、描き直し"),
+    ("art_check", "アトリエ", "検品（絵）", "崩れを数字で見る、通す・戻す"),
+    ("sprite", "アトリエ", "スプライト・アニメ", "ドット絵、歩き・待機のコマ"),
+    ("background_art", "アトリエ", "背景・美術", "背景、小物、舞台"),
+    ("ui_art", "アトリエ", "UI・アイコン", "アプリの画面の絵、アイコン"),
     ("storyboard", "映像", "企画・絵コンテ", "台本から絵コンテ"),
     ("video_gen", "映像", "動画生成", "絵と文から動画"),
     ("video_edit", "映像", "編集", "切る、つなぐ、テロップ"),
@@ -109,8 +122,42 @@ PLANNED_SEATS: tuple[tuple[str, str, str, str], ...] = (
     ("voice_cast", "ボイス", "声のキャスト", "キャラクターごとの声の管理"),
     ("dubbing", "ボイス", "吹き替え・字幕合わせ", "動画に声を当てる"),
     ("transcribe", "ボイス", "文字起こし", "音声を文に"),
+    ("model3d", "アトリエ（3DDesigner）", "モデリング", "設定画から 3D のモデル"),
+    ("texture", "アトリエ（3DDesigner）", "質感", "テクスチャ、マテリアル、色"),
+    ("rig", "アトリエ（3DDesigner）", "リグ", "骨と動かし方、表情"),
+    ("motion", "アトリエ（3DDesigner）", "モーション", "歩き・待機・演技のモーション"),
+    ("export3d", "アトリエ（3DDesigner）", "書き出し", "glTF・FBX・VRM の書き出し"),
+    ("render3d", "アトリエ（3DDesigner）", "レンダリング", "静止画と動画のレンダリング"),
     ("inventory", "情報システム", "備品", "棚卸、周期"),
 )
+
+
+# (席の id, 名前, 何をするか, 単独で起動したときの口。無ければ None)
+ATELIER_EXTENSIONS: tuple[tuple[str, str, str, str | None], ...] = (
+    ("3ddesigner", "3DDesigner", "輪郭や 4 方向の絵から 3D のメッシュを作り、OBJ・GLB に書き出す", "http://127.0.0.1:8766"),
+    ("fashiondesigner", "FashionDesigner", "服の形を輪郭で作り、3DDesigner に渡す", None),
+    ("virtualdesigner", "VirtualDesigner", "アバター・空間・道具をパーツと色で作る", "http://127.0.0.1:8770"),
+    ("logodesigner", "LogoDesigner", "ブランド名と形・色からロゴを作る", None),
+    ("emblemdesigner", "EmblemDesigner", "名前とモットーから紋章（エンブレム）を作る", "http://127.0.0.1:8768"),
+    ("stampmaker", "StampMaker", "名前と形から印影（はんこ）を作る", None),
+)
+
+
+def _atelier_extensions() -> str:
+    """AtelIer の拡張の置き場（各ツールの install.ps1 が入れる所）。"""
+    base = os.environ.get("ProgramData") or "C:\\ProgramData"
+    return str(Path(base) / "AtelIer" / "extensions")
+
+
+def _atelier_extension_seats() -> list[dict[str, Any]]:
+    out = []
+    for sid, name, about, http in ATELIER_EXTENSIONS:
+        entry: dict[str, Any] = {"id": sid, "name": name, "dept": "アトリエ", "about": f"AtelIer の拡張。{about}",
+                                 "files": {"dir": str(Path(_atelier_extensions()) / name), "glob": "*"}}
+        if http:
+            entry["http"] = {"base_url": http, "probe": "/"}
+        out.append(entry)
+    return out
 
 
 def _planned_seats() -> list[dict[str, Any]]:
@@ -135,10 +182,23 @@ def builtin() -> list[dict[str, Any]]:
             "mcp": find_netvision_mcp() or {"command": ["python", "-m", "app.mcp_server"], "cwd": ""},
         },
         {
-            "id": "characterdesigner", "name": "CharacterDesigner", "dept": "ビジュアル",
-            "about": "チャットで頼むと AI が絵を描く。描いた絵はピクチャの CharacterDesigner に出る",
+            "id": "atelier", "name": "AtelIer", "dept": "アトリエ",
+            "about": "人が使う、AI が使う、AI を使うペイントソフト。Designer 系はこの拡張として載る。入っている拡張の数を見る",
+            "files": {"dir": _atelier_extensions(), "glob": "*"},
+        },
+        {
+            "id": "characterdesigner", "name": "CharacterDesigner", "dept": "アトリエ",
+            "about": "AtelIer の拡張。設定資料、三面図、表情差分。描いた絵はピクチャの CharacterDesigner に出る",
             "files": {"dir": _pictures(), "glob": "*.png"},
         },
+        {
+            "id": "ideaman", "name": "IDEAMAN", "dept": "企画",
+            "about": "社内の企画部門。自発的にアイデアを生み、溜め、評価で育つ。役職の AI は ideaman__ideaman_receive_idea などで受け取る",
+            "http": {"base_url": "http://127.0.0.1:8000", "probe": "/api/stock"},
+            "mcp": find_ideaman_mcp() or {"command": ["python", "-m", "ideaman.mcp_server"], "cwd": ""},
+        },
+        # AtelIer の拡張（Designer 系）。拡張の置き場に入っていれば在る。HTTP の口を持つ物はそれも見る
+        *_atelier_extension_seats(),
         # 部署の単位の席（docs/knowledge/creative-series.md）。相手ができたら planned を外し、検出と口を足す
         *_planned_seats(),
         {

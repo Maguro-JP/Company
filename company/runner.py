@@ -262,6 +262,7 @@ INSTRUCTED_TASK = """
 上の指示をそのまま行ってください。指示に無いこと（別の機能を足す、方針を決め直す、提案で止める）はしないでください。
 手順は、必要なら list_files と read_file で現状を見てから、指示の通りに作り、テストが要るなら run_command で通し、
 終わったら何をしたかを 3 行以内で報告してください。指示が読むだけのものなら、読んだ結果だけを報告してください。
+この文や会社の要点を答えに書き写さないでください。答えは指示への返事だけにしてください。
 """.strip()
 
 
@@ -269,9 +270,18 @@ def _task_for(role: str, shared: str, instruction: str | None) -> str:
     """役職の仕事の文。オーナーの指示があるときは、それを先頭に置き、それだけをやらせる。
     末尾に付けると、長い文脈の後ろで小さい模型が指示を無視した（ユーザーの機械で起きた）。"""
     if instruction:
-        return f"{INSTRUCTED_TASK.format(instruction=instruction.strip())}\n\n# 参考（会社の現状。指示に関係ある所だけ見る）\n\n{shared}"
+        return f"{INSTRUCTED_TASK.format(instruction=instruction.strip())}\n\n{shared}"
     base = BUILD_TASK if role in WRITER_ROLES else REVIEW_TASK
     return f"{shared}\n\n{base}"
+
+
+def result_chars_for(settings: dict[str, Any]) -> int:
+    """道具の結果 1 つの上限の文字数。内蔵エンジンはコンテキストが小さいので、その 3 割（1 トークン ≒ 2 文字）に収める。
+    クラウドの模型は大きいので切らない。"""
+    if settings.get("provider") != "builtin":
+        return 0
+    ctx = int(settings.get("context", 8192) or 8192)
+    return max(1200, int(ctx * 0.3) * 2)
 
 
 def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: bool) -> str:
@@ -288,7 +298,8 @@ def run_role(
 ) -> LoopResult | None:
     agent = load_agent(role)
     settings = settings_for_role(settings, role)
-    shared = context_builder.build(config, cadence)
+    # 指示があるときは全文の文脈を渡さない。1.5B の模型が「参考」の全文を答えに書き写した（Windows の実走 run 34）
+    shared = context_builder.brief(config) if instruction else context_builder.build(config, cadence)
     can_write = role in WRITER_ROLES and bool(config.autonomy.get("write_code", True))
 
     run.emit({"type": "role_start", "role": role, "title": agent.title,
@@ -310,6 +321,7 @@ def run_role(
         stop=run.stop,
         role=role,
         max_total_tokens=int(settings.get("max_tokens_per_run", 0) or 0),
+        result_chars=result_chars_for(settings),
     )
     run.emit({"type": "role_end", "role": role, "turns": result.turns,
               "tool_calls": result.tool_calls, "usage": result.usage, "reason": result.stopped_reason})

@@ -200,6 +200,7 @@
   .doc h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
   .doc .meta { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
   .cat { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .cat .btn, .cat > span { white-space: nowrap; flex-shrink: 0; }
   .cat .lbl { font-size: 13px; } .cat .lbl div { color: var(--muted); font-size: 11.5px; }
   .bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; overflow: hidden; } .bar i { display: block; height: 100%; background: var(--accent); }
   .ra { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; align-items: center; margin-bottom: 6px; font-size: 12.5px; }
@@ -260,6 +261,7 @@
     <button data-view="settings">設定<span class="key">Ctrl+5</span></button>
   </div></div>
   <div class="menu"><button>会社</button><div class="list">
+    <button data-act="ideas">アイデアと提案を出す</button>
     <button data-act="org">会社の形</button>
     <button data-act="partners">連携しているツール</button>
     <button data-act="sync-repos">リポジトリを子会社として取り込む</button>
@@ -311,6 +313,7 @@
         <div class="row">
           <span class="hint" id="targetHint">対象: 未選択</span>
           <span class="spacer"></span>
+          <button class="btn" id="ideaBtn" title="企画部門に案を出させ、選んだ案を指示にする">💡 案</button>
           <button class="btn" id="micBtn" title="声で指示する。もう一度押すか、黙ると止まる。最後に「実行」と言うとそのまま実行する">🎤 声で</button>
           <button class="btn danger" id="stopBtn" style="display:none">停止</button>
           <button class="btn primary" id="runBtn">実行</button>
@@ -365,6 +368,16 @@
 <!-- 会社 -->
 <div class="view" id="view-company">
   <div class="company-wrap">
+    <section id="ideasPanel" style="margin-bottom:20px">
+      <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
+        <h2 style="margin:0;font-size:16px;font-weight:600">アイデアと提案（企画部門）</h2>
+        <span class="small" id="ideasSummary"></span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="ideasMake" title="IDEAMAN がつながっていれば溜まった案を、無ければ会社の状態と材料から案を出す">💡 案を出す</button>
+      </div>
+      <div class="small muted" id="ideasEmpty">まだ案がありません。「案を出す」を押すと、会社の今の状態から次の一手の提案と、材料を掛け合わせた着想が並びます。</div>
+      <div id="ideasList"></div>
+    </section>
     <div class="toolbar" style="position:static;border:0;padding:0 0 12px">
       <h2 style="margin:0;font-size:16px;font-weight:600">会社の形</h2>
       <span class="small" id="orgSummary"></span>
@@ -402,6 +415,15 @@
     <section data-sec="model" class="active">
       <h2>AI とモデル</h2>
       <div class="lead">どの AI で会社を回すか。内蔵モデルなら鍵もネットも要らない。</div>
+      <div class="field"><span>この機械</span>
+        <div class="small" id="hwLine">調べています…</div>
+        <div class="small" id="hwHint"></div>
+        <div class="small ok" id="hwGpu"></div>
+      </div>
+      <div class="field" id="enginesField"><span>手元で動いているエンジン</span>
+        <div class="small" id="enginesEmpty">Strata、Ollama、LM Studio、AdaptiveAIStudio が起動していれば、ここに出ます（URL を書く必要はありません）</div>
+        <div id="engines"></div>
+      </div>
       <label class="field"><span>プロバイダ</span><select id="provider"></select></label>
       <label class="field" id="baseUrlField"><span>エンドポイント</span>
         <input type="text" id="baseUrl" placeholder="http://localhost:11434/v1">
@@ -429,7 +451,7 @@
       </label>
       <label class="field" id="gpuField"><span>GPU に載せる層数</span>
         <input type="number" id="gpuLayers" min="-1" max="200" value="-1">
-        <span class="small">-1 = 全部（GPU 版のときだけ効く）。CPU 版では無視される</span>
+        <span class="small">-1 = 全部（GPU 版のときだけ効く）。CPU 版では無視される。今の版は「この機械」の行に出る</span>
       </label>
       <label class="field"><span>Temperature <b id="tempVal">0.2</b></span><input type="range" id="temperature" min="0" max="1" step="0.05" value="0.2"></label>
       <label class="field"><span>最大ターン数</span><input type="number" id="maxTurns" min="1" max="500" value="60"></label>
@@ -498,7 +520,7 @@
     try { localStorage.setItem('view', name); } catch (_) {}
     if (name === 'history') loadHistory();
     if (name === 'deliverables') loadDeliverables();
-    if (name === 'company') { loadOrg(); loadPartners(); }
+    if (name === 'company') { loadIdeas(); loadOrg(); loadPartners(); }
   };
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   const showSettings = (sec) => {
@@ -527,6 +549,7 @@
       case 'quit': window.close(); break;
       case 'run': $('runBtn').click(); break;
       case 'stop': $('stopBtn').click(); break;
+      case 'ideas': show('company'); $('ideasMake').click(); break;
       case 'org': show('company'); break;
       case 'partners': show('company'); setTimeout(() => $('partners').scrollIntoView({ behavior: 'smooth' }), 100); break;
       case 'sync-repos': show('company'); $('syncRepos').click(); break;
@@ -628,10 +651,37 @@
     if (p === 'openai_compatible' && $('baseUrl').value.includes('4174')) $('baseUrl').value = 'http://localhost:11434/v1';
     refreshModels();
   });
+  const loadHardware = async () => {
+    try {
+      const h = await api('/api/hardware');
+      $('hwLine').textContent = h.summary;
+      const ge = h.gpu_engine || {};
+      $('hwGpu').textContent = ge.message || '';
+      if (ge.running) setTimeout(loadHardware, 3000);
+      $('hwHint').textContent = h.recommended ? `この機械に入る中で一番大きい内蔵モデルは ${h.recommended} です` : '内蔵モデルはこの機械のメモリに入りません。手元のエンジン（Strata など）か、クラウドの AI を選んでください';
+    } catch (e) { $('hwLine').textContent = ''; }
+  };
+  const loadEngines = async () => {
+    try {
+      const { engines } = await api('/api/engines');
+      $('enginesEmpty').style.display = engines.length ? 'none' : '';
+      $('engines').innerHTML = engines.map((e) => `<div class="cat"><div class="lbl">${esc(e.label)}<div class="small">${esc(e.base_url)} · 模型 ${e.models.length} 件${e.models.length ? '（' + esc(e.models.slice(0, 3).join(', ')) + (e.models.length > 3 ? ' …' : '') + '）' : ''}</div></div><button class="btn sm" data-engine="${esc(e.id)}" data-url="${esc(e.base_url)}" data-model="${esc(e.models[0] || '')}">使う</button></div>`).join('');
+    } catch (e) { $('engines').innerHTML = ''; }
+  };
+  $('engines').addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-engine]'); if (!b) return;
+    $('provider').value = b.dataset.engine; toggleProviderFields();
+    if (b.dataset.engine === 'aas') $('baseUrl').value = b.dataset.url;
+    await refreshModels();
+    if (b.dataset.model) $('model').value = b.dataset.model;
+    saveSettings(); toast(`${b.dataset.engine} を使います。「本当に答えるか確かめる」で確かめられます`);
+  });
   const refreshModels = async () => {
     const note = $('modelNote'); note.style.display = 'none'; note.className = 'note';
+    if ($('provider').value === 'builtin') loadHardware();
+    loadEngines();
     const s = readSettings();
-    const q = new URLSearchParams({ provider: s.provider, base_url: s.base_url, api_key: s.api_key });
+    const q = new URLSearchParams({ provider: s.provider, base_url: s.base_url, api_key: s.api_key, context: s.context || '' });
     $('refreshModels').disabled = true;
     try {
       const { models, error, catalog } = await api('/api/models?' + q);
@@ -660,7 +710,8 @@
     $('catalog').innerHTML = catalog.map((m) => {
       const dl = m.downloading;
       const action = m.downloaded ? '<span class="ok small">取得済み</span>' : dl ? `<span class="small">${dl.percent}%</span>` : `<button class="btn sm" data-dl="${esc(m.id)}">取得</button>`;
-      return `<div class="cat"><div class="lbl">${esc(m.label)}<div>${gb(m.bytes)}</div>${dl ? `<div class="bar"><i style="width:${dl.percent}%"></i></div>` : ''}${dl && dl.error ? `<div class="err small">${esc(dl.error)}</div>` : ''}</div>${action}</div>`;
+      const fit = m.fit ? `<div class="small ${m.fit.fits ? 'ok' : 'err'}">${m.fit.fits ? '入る' : '入らない'}: ${esc(m.fit.note)}</div>` : '';
+      return `<div class="cat"><div class="lbl">${esc(m.label)}<div>${gb(m.bytes)}</div>${fit}${dl ? `<div class="bar"><i style="width:${dl.percent}%"></i></div>` : ''}${dl && dl.error ? `<div class="err small">${esc(dl.error)}</div>` : ''}</div>${action}</div>`;
     }).join('');
     catalog.filter((m) => m.downloading && !pollers[m.id]).forEach((m) => poll(m.id));
   };
@@ -834,23 +885,43 @@
   $('instruction').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('runBtn').click(); });
 
   // ---------- 声で指示する ----------
+  // アプリのウィンドウ（WebView2）ではブラウザの音声認識が動かないので、まず Windows の音声認識（/api/voice）を使う。
+  // 無いときだけブラウザの認識に落とす。どちらも無ければ理由を出す。
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let rec = null, recBase = '';
-  $('micBtn').addEventListener('click', () => {
-    if (rec) { try { rec.stop(); } catch (_) {} return; }
-    if (!Rec) { dialog('声で指示する', 'この環境には音声認識がありません。指示の欄を押して Windows の音声入力（Win+H）で話してください。'); return; }
+  let rec = null, recBase = '', listening = false;
+  const micOn = (on) => { $('micBtn').classList.toggle('on', on); $('micBtn').textContent = on ? '🎤 聞いています…' : '🎤 声で'; };
+  const runIfTold = () => {
+    const m = $('instruction').value.match(/^(.*?)[\s、。]*(実行|やって|お願い|お願いします)[。！!]?$/s);
+    if (m) { $('instruction').value = m[1].trim(); $('runBtn').click(); }
+  };
+  const listenNative = async () => {
+    listening = true; micOn(true);
+    recBase = $('instruction').value.trim(); recBase = recBase ? recBase + '\n' : '';
+    try {
+      const r = await api('/api/voice/listen', { method: 'POST', body: JSON.stringify({ seconds: 15 }) });
+      if (r.error) toast(`声: ${r.error}`);
+      else if (r.text) { $('instruction').value = recBase + r.text; runIfTold(); }
+    } catch (e) { toast(`声: ${e.message}`); }
+    listening = false; micOn(false);
+  };
+  const listenBrowser = () => {
     rec = new Rec(); rec.lang = 'ja-JP'; rec.interimResults = true; rec.continuous = true;
     recBase = $('instruction').value.trim(); recBase = recBase ? recBase + '\n' : '';
-    $('micBtn').classList.add('on'); $('micBtn').textContent = '🎤 聞いています…';
+    micOn(true);
     let finalText = '';
     rec.onresult = (e) => { let interim = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) finalText += t; else interim += t; } $('instruction').value = recBase + finalText + interim; };
     rec.onerror = (e) => toast(`声: ${e.error}`);
-    rec.onend = () => {
-      rec = null; $('micBtn').classList.remove('on'); $('micBtn').textContent = '🎤 声で';
-      const m = $('instruction').value.match(/^(.*?)[\s、。]*(実行|やって|お願い|お願いします)[。！!]?$/s);
-      if (m) { $('instruction').value = m[1].trim(); $('runBtn').click(); }
-    };
-    try { rec.start(); } catch (e) { rec = null; toast(String(e.message || e)); }
+    rec.onend = () => { rec = null; micOn(false); runIfTold(); };
+    try { rec.start(); } catch (e) { rec = null; micOn(false); toast(String(e.message || e)); }
+  };
+  $('micBtn').addEventListener('click', async () => {
+    if (listening) return;
+    if (rec) { try { rec.stop(); } catch (_) {} return; }
+    let v = { available: false, reason: '' };
+    try { v = await api('/api/voice'); } catch (_) {}
+    if (v.available) return listenNative();
+    if (Rec && !navigator.userAgent.includes('WebView2')) return listenBrowser();
+    dialog('声で指示する', `${v.reason || 'この環境には音声認識がありません。'}\n代わりに、指示の欄を押して Windows の音声入力（Win+H）で話せます。`);
   });
 
   // ---------- 履歴 ----------
@@ -920,6 +991,34 @@
       $('delivDoc').innerHTML = `<h2>${esc(title || path)}</h2><div class="meta">${esc(path)}</div><pre>${esc(f.content)}</pre>`;
     } catch (e) { $('delivDoc').innerHTML = `<div class="note err">${esc(e.message)}</div>`; }
   };
+
+  // ---------- アイデアと提案 ----------
+  const srcLabel = { 'IDEAMAN': 'IDEAMAN', '気づき': '会社の状態から', '着想': '材料の掛け合わせ' };
+  const renderIdeas = (rows) => {
+    $('ideasEmpty').style.display = rows.length ? 'none' : '';
+    $('ideasSummary').textContent = rows.length ? `${rows.length} 件。採用 ${rows.filter((r) => r.status === 'adopted').length}` : '';
+    $('ideasList').innerHTML = rows.map((r) => `<div class="cat" data-id="${esc(r.id)}"><div class="lbl"><span class="pill">${esc(r.kind)}</span> ${esc(r.text)}<div class="small muted">${esc(srcLabel[r.source] || r.source)}${r.role ? ' · 渡す先 ' + esc(r.role) : ''}${r.status === 'adopted' ? ' · 採用済み' : ''}</div></div>
+      <span style="white-space:nowrap"><button class="btn sm" data-rate="1" title="良い（評価で育つ）" ${r.score === 1 ? 'style="border-color:var(--ok)"' : ''}>👍</button> <button class="btn sm" data-rate="-1" title="いまいち" ${r.score === -1 ? 'style="border-color:var(--err)"' : ''}>👎</button> <button class="btn sm primary" data-adopt="1" title="この案を役職への指示にする">指示にする</button></span></div>`).join('');
+  };
+  const loadIdeas = async () => { try { renderIdeas((await api('/api/ideas')).ideas); } catch (e) { /* 画面は空のまま */ } };
+  $('ideasMake').addEventListener('click', async () => {
+    const b = $('ideasMake'); b.disabled = true; b.textContent = '考えています…';
+    try { const r = await api('/api/ideas', { method: 'POST', body: JSON.stringify({ count: 5 }) }); toast(r.made.length ? `${r.made.length} 件の案を出しました（${r.sources.map((x) => srcLabel[x] || x).join('、')}）` : '新しい案はありませんでした'); await loadIdeas(); }
+    catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = '💡 案を出す'; }
+  });
+  $('ideasList').addEventListener('click', async (e) => {
+    const row = e.target.closest('[data-id]'); if (!row) return;
+    const id = row.dataset.id;
+    const rb = e.target.closest('button[data-rate]');
+    if (rb) { await api(`/api/ideas/${id}/rate`, { method: 'POST', body: JSON.stringify({ score: parseInt(rb.dataset.rate, 10) }) }); loadIdeas(); return; }
+    if (e.target.closest('button[data-adopt]')) {
+      const r = await api(`/api/ideas/${id}/adopt`, { method: 'POST' });
+      if (r.error) { toast(r.error); return; }
+      show('work'); setTarget('role', r.role); $('instruction').value = r.instruction; $('instruction').focus();
+      toast('案を指示の欄に入れました。「実行」で役職が動きます');
+    }
+  });
+  $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 
   // ---------- 会社の形 ----------
   let staffByCompany = {};

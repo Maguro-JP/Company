@@ -47,16 +47,35 @@ Company はオマケではなく、既製品のソフトやユーザーの自作
 | 品質 | テスト、検品の数字 | Company（run_command） | （自分） | ○ |
 | 配布 | Setup.exe、Release、更新 | 各ツールの packaging と updater | — | ○（Company は自分の分だけ） |
 
-### ビジュアル部門
+### 企画部門（社内。IDEAMAN）
 
-| 部署 | 仕事の単位 | ツール | 席の id | 状態 |
+IDEAMAN は子会社ではなく、親会社 Company の中の部署として採用する。アイデア・提案・新しい情報を会社に入れる係で、
+裏で考え続けて案を溜め、評価で育つ。口は MCP（`python -m ideaman.mcp_server`）と HTTP（`:8000`、在庫は `/api/stock`）。
+CEO は方針に迷ったとき `ideaman__ideaman_receive_idea` で案を受け取り、使った案を `ideaman__ideaman_rate_idea` で評価して返す。
+
+| 課 | 仕事の単位 | 口 | 席の id |
+|---|---|---|---|
+| 着想課 | 溜めた案を受け取り、評価して育てる | MCP の receive・rate | `ideaman` |
+| 提案課 | 取り組んでいるテーマと材料を教える | MCP の register_theme | — |
+| 情報収集課 | 新しい情報を採って材料にする | IDEAMAN の harvest、リポジトリの取り込み | — |
+
+### アトリエ部門（AtelIer と Designer 系）
+
+AtelIer は人が使う、AI が使う、AI を使うペイントソフトの本体で、Designer 系のツールはその拡張として載る（各ツールの install.ps1 が `C:\ProgramData\AtelIer\extensions\<名前>` に入れる）。
+だから会社の形では AtelIer を上に置き、Designer 系をその下の子会社にする。絵（CharacterDesigner）→ 立体（3DDesigner）→ 動き（映像）→ 声（ボイス）の流れの起点。
+
+| 子会社 | 仕事の単位 | 単独の口 | 席の id | 状態 |
 |---|---|---|---|---|
-| キャラクターデザイン | 設定画、色指定、三面図 | CharacterDesigner（tools/sheet.py） | `character_design` | △（絵はピクチャに出る。MCP は無い） |
-| 作画 | チャットで頼んで描く、描き直し | CharacterDesigner（chatdraw） | `illustration` | △ |
-| 検品（絵） | 崩れを数字で見る、通す・戻す | CharacterDesigner（tools/check.py、作画監督） | `art_check` | △ |
-| スプライト・アニメ | ドット絵、歩き・待機のコマ | CharacterDesigner（tools/sprite.py、anim.py） | `sprite` | △ |
-| 背景・美術 | 背景、小物、舞台 | （これから） | `background_art` | |
-| UI・アイコン | アプリの画面の絵、アイコン | （これから。今は Figma で生成） | `ui_art` | |
+| AtelIer（本体） | 人が描く、言葉で頼んで描く、赤ペンで直す、PSD 書き出し | 画面のみ | `atelier` | 拡張の置き場の中身の数を見る |
+| CharacterDesigner | 設定資料、三面図、表情差分、キャラクターファイル | 画面のみ | `characterdesigner` | 描いた絵の置き場を見る |
+| 3DDesigner | 輪郭や 4 方向の絵から 3D のメッシュ、OBJ・GLB | HTTP `:8766` | `3ddesigner` | 口があれば疎通を見る |
+| FashionDesigner | 服の形を輪郭で作り、3DDesigner に渡す | 画面のみ | `fashiondesigner` | |
+| VirtualDesigner | アバター・空間・道具 | HTTP `:8770` | `virtualdesigner` | |
+| LogoDesigner | ロゴ、タグライン | 画面のみ | `logodesigner` | |
+| EmblemDesigner | 盾・クレスト・バッジの紋章 | HTTP `:8768` | `emblemdesigner` | |
+| StampMaker | 認印・丸印・角印 | 画面のみ | `stampmaker` | |
+
+3DDesigner の下には、まだツールの無い席（質感 `texture`、リグ `rig`、モーション `motion`、書き出し `export3d`、レンダリング `render3d`）を予定として置く。
 
 ### 映像部門
 
