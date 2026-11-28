@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,7 +12,16 @@
     --ok: #81c995; --warn: #fdd663; --err: #f28b82; --tool: #c58af9;
     --radius: 12px; --font: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
     --mono: Consolas, "Cascadia Mono", "SF Mono", Menlo, monospace;
+    color-scheme: dark;
   }
+  /* 見た目: ダーク・ライト・システムに合わせる（設定の「詳しい設定」）。色は上の名前だけを差し替える */
+  :root[data-theme="light"] { --bg: #f7f7f8; --panel: #ffffff; --panel-2: #f0f1f3; --panel-3: #e6e8eb; --border: #d5d8dc;
+    --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; --accent-2: #3b7fe0;
+    --ok: #1e8a46; --warn: #a86b00; --err: #c62828; --tool: #8a3fd1; color-scheme: light; }
+  @media (prefers-color-scheme: light) { :root[data-theme="system"] { --bg: #f7f7f8; --panel: #ffffff; --panel-2: #f0f1f3; --panel-3: #e6e8eb; --border: #d5d8dc;
+    --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; --accent-2: #3b7fe0;
+    --ok: #1e8a46; --warn: #a86b00; --err: #c62828; --tool: #8a3fd1; color-scheme: light; } }
+  input, select, textarea { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
   body { display: grid; grid-template-rows: 34px 48px 1fr 26px; }
@@ -170,6 +179,8 @@
   button.btn:hover { border-color: var(--muted); }
   button.btn.primary { background: var(--accent); border-color: var(--accent); color: #062e6f; font-weight: 600; }
   button.btn.primary:hover { background: var(--accent-2); }
+  :root[data-theme="light"] button.btn.primary { color: #fff; }
+  @media (prefers-color-scheme: light) { :root[data-theme="system"] button.btn.primary { color: #fff; } }
   button.btn.danger { border-color: var(--err); color: var(--err); }
   button.btn.sm { padding: 3px 10px; font-size: 12px; }
   button.btn:disabled { opacity: .5; cursor: default; }
@@ -508,6 +519,9 @@
         <input type="number" id="gpuLayers" min="-1" max="200" value="-1">
         <span class="small">-1 = 全部（GPU 版のときだけ効く）。CPU 版では無視される。今の版は「この機械」の行に出る</span>
       </label>
+      <label class="field"><span>見た目</span>
+        <select id="uiTheme"><option value="system">システムに合わせる</option><option value="dark">ダークモード</option><option value="light">ライトモード</option></select>
+        <span class="small">ダークモードは暗い背景に明るい文字。システムに合わせると Windows の設定に付いていく</span></label>
       <label class="field"><span><input type="checkbox" id="uiAnimation" checked> アニメーション</span>
         <span class="small">社員の揺れ・跳ね・点滅。切ると動きが止まり、処理が軽くなる</span></label>
       <label class="field"><span><input type="checkbox" id="uiCharacters" checked> キャラクター</span>
@@ -633,7 +647,7 @@
   });
 
   // ---------- 設定 ----------
-  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn', 'uiAnimation', 'uiCharacters'];
+  const settingsEls = ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'maxTurns', 'maxTokens', 'context', 'gpuLayers', 'webhookUrl', 'notifyOn', 'uiAnimation', 'uiCharacters', 'uiTheme'];
   const readSettings = () => ({
     provider: $('provider').value, base_url: $('baseUrl').value, api_key: $('apiKey').value,
     model: $('model').value, temperature: parseFloat($('temperature').value), max_turns: parseInt($('maxTurns').value || '60', 10),
@@ -641,7 +655,7 @@
     max_tokens_per_run: parseInt($('maxTokens').value || '0', 10),
     roles: readRoleAssignments(),
     webhook_url: $('webhookUrl').value.trim(), notify_on: $('notifyOn').value,
-    ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked,
+    ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value,
   });
   const readRoleAssignments = () => {
     const out = {};
@@ -673,6 +687,8 @@
   const applyLook = (s) => {
     const anim = s.ui_animation !== false, chara = s.ui_characters !== false;  // 既定は ON
     $('uiAnimation').checked = anim; $('uiCharacters').checked = chara;
+    const theme = ['system', 'dark', 'light'].includes(s.ui_theme) ? s.ui_theme : 'system';
+    $('uiTheme').value = theme; document.documentElement.dataset.theme = theme;
     document.body.classList.toggle('no-anim', !anim);
     document.body.classList.toggle('no-chara', !chara);
   };
@@ -710,7 +726,7 @@
       applySettings(state.settings);
     }, 300);
   };
-  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
+  settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
   $('provider').addEventListener('change', () => {
     toggleProviderFields();
     const p = $('provider').value;

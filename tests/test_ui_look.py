@@ -15,7 +15,8 @@ class LookTest(unittest.TestCase):
 
     def test_ui_has_switches(self):
         html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-        for needle in ('id="uiAnimation"', 'id="uiCharacters"', "body.no-anim", "body.no-chara",
+        self.assertEqual(runner.DEFAULT_SETTINGS["ui_theme"], "system")
+        for needle in ('id="uiTheme"', ':root[data-theme="light"]', 'prefers-color-scheme: light', 'id="uiAnimation"', 'id="uiCharacters"', "body.no-anim", "body.no-chara",
                        "ui_animation: $('uiAnimation').checked"):
             self.assertIn(needle, html)
 
