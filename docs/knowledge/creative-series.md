@@ -47,16 +47,23 @@ Company はオマケではなく、既製品のソフトやユーザーの自作
 | 品質 | テスト、検品の数字 | Company（run_command） | （自分） | ○ |
 | 配布 | Setup.exe、Release、更新 | 各ツールの packaging と updater | — | ○（Company は自分の分だけ） |
 
-### ビジュアル部門
+### アトリエ部門（AtelIer と Designer 系）
 
-| 部署 | 仕事の単位 | ツール | 席の id | 状態 |
+AtelIer は人が使う、AI が使う、AI を使うペイントソフトの本体で、Designer 系のツールはその拡張として載る（各ツールの install.ps1 が `C:\ProgramData\AtelIer\extensions\<名前>` に入れる）。
+だから会社の形では AtelIer を上に置き、Designer 系をその下の子会社にする。絵（CharacterDesigner）→ 立体（3DDesigner）→ 動き（映像）→ 声（ボイス）の流れの起点。
+
+| 子会社 | 仕事の単位 | 単独の口 | 席の id | 状態 |
 |---|---|---|---|---|
-| キャラクターデザイン | 設定画、色指定、三面図 | CharacterDesigner（tools/sheet.py） | `character_design` | △（絵はピクチャに出る。MCP は無い） |
-| 作画 | チャットで頼んで描く、描き直し | CharacterDesigner（chatdraw） | `illustration` | △ |
-| 検品（絵） | 崩れを数字で見る、通す・戻す | CharacterDesigner（tools/check.py、作画監督） | `art_check` | △ |
-| スプライト・アニメ | ドット絵、歩き・待機のコマ | CharacterDesigner（tools/sprite.py、anim.py） | `sprite` | △ |
-| 背景・美術 | 背景、小物、舞台 | （これから） | `background_art` | |
-| UI・アイコン | アプリの画面の絵、アイコン | （これから。今は Figma で生成） | `ui_art` | |
+| AtelIer（本体） | 人が描く、言葉で頼んで描く、赤ペンで直す、PSD 書き出し | 画面のみ | `atelier` | 拡張の置き場の中身の数を見る |
+| CharacterDesigner | 設定資料、三面図、表情差分、キャラクターファイル | 画面のみ | `characterdesigner` | 描いた絵の置き場を見る |
+| 3DDesigner | 輪郭や 4 方向の絵から 3D のメッシュ、OBJ・GLB | HTTP `:8766` | `3ddesigner` | 口があれば疎通を見る |
+| FashionDesigner | 服の形を輪郭で作り、3DDesigner に渡す | 画面のみ | `fashiondesigner` | |
+| VirtualDesigner | アバター・空間・道具 | HTTP `:8770` | `virtualdesigner` | |
+| LogoDesigner | ロゴ、タグライン | 画面のみ | `logodesigner` | |
+| EmblemDesigner | 盾・クレスト・バッジの紋章 | HTTP `:8768` | `emblemdesigner` | |
+| StampMaker | 認印・丸印・角印 | 画面のみ | `stampmaker` | |
+
+3DDesigner の下には、まだツールの無い席（質感 `texture`、リグ `rig`、モーション `motion`、書き出し `export3d`、レンダリング `render3d`）を予定として置く。
 
 ### 映像部門
 
@@ -86,19 +93,6 @@ Company はオマケではなく、既製品のソフトやユーザーの自作
 | 声のキャスト | キャラクターごとの声の管理 | （これから） | `voice_cast` | |
 | 吹き替え・字幕合わせ | 動画に声を当てる | （これから） | `dubbing` | |
 | 文字起こし | 音声を文に | （これから。手話と文字起こしの試作がある） | `transcribe` | |
-
-### 3D 部門
-
-キャラクターデザインの絵を立体にし、映像とゲームに渡す。絵（CharacterDesigner）→ 3D → 動き（映像）→ 声（ボイス）の流れの真ん中。
-
-| 部署 | 仕事の単位 | ツール | 席の id | 状態 |
-|---|---|---|---|---|
-| モデリング | 設定画から 3D のモデル（キャラクター、小物、舞台） | （これから） | `model3d` | |
-| 質感 | テクスチャ、マテリアル、色 | （これから） | `texture` | |
-| リグ | 骨と動かし方、表情 | （これから） | `rig` | |
-| モーション | 歩き・待機・演技のモーション | （これから） | `motion` | |
-| 書き出し | glTF・FBX・VRM の書き出し、映像とゲームへ渡す | （これから） | `export3d` | |
-| レンダリング | 静止画と動画のレンダリング | （これから） | `render3d` | |
 
 ### 情報システム部門
 

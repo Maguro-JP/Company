@@ -150,7 +150,7 @@ class PartnersApiTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"AAS_CONFIG": str(Path(d) / "aas.config.json")}):
                 r = client.get("/api/partners").json()
                 ids = [p["id"] for p in r["partners"]]
-                self.assertEqual(ids[:3], ["aas", "netvision", "characterdesigner"])
+                self.assertEqual(ids[:4], ["aas", "netvision", "atelier", "characterdesigner"])  # AtelIer が Designer 系の上
                 self.assertIn("ciel", ids)
                 planned = [p for p in r["partners"] if p["planned"]]
                 self.assertIn("video_gen", [p["id"] for p in planned])

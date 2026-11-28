@@ -25,6 +25,13 @@ class OrgTest(unittest.TestCase):
         self.assertEqual(tree["name"], "Company")
         self.assertEqual({c["kind"] for c in tree["children"]}, {"company", "division"})
         self.assertIn("法務部門", [c["name"] for c in tree["children"]])
+        # AtelIer は Designer 系の上に立つ（Designer 系は AtelIer の拡張）
+        top = [c["name"] for c in tree["children"]]
+        self.assertIn("AtelIer", top)
+        self.assertNotIn("CharacterDesigner", top)
+        atelier = next(c for c in tree["children"] if c["name"] == "AtelIer")
+        under = {c["name"] for c in atelier["children"] if c.get("kind") == "company"}
+        self.assertTrue({"CharacterDesigner", "3DDesigner", "FashionDesigner", "VirtualDesigner", "LogoDesigner", "EmblemDesigner", "StampMaker"} <= under)
         self.assertIn("ceo", tree["roles"])
         self.assertGreaterEqual(len(org.sections(tree)), 28)
 

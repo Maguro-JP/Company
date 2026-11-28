@@ -1,6 +1,7 @@
 # 会社の形。親会社 → 子会社 → 部門 → 部署 → 課 の木。
 #   親会社 = Company（この会社。AI の役職が全体を経営する）
-#   子会社 = オーナーの各ツール（AdaptiveAIStudio、Ciel、CharacterDesigner、NetVision、これから作る映像・音楽・ボイス）
+#   子会社 = オーナーの各ツール（AdaptiveAIStudio、Ciel、AtelIer、NetVision、これから作る映像・音楽・ボイス）
+#   AtelIer はペイントソフトの本体で、Designer 系（CharacterDesigner、3DDesigner ほか）はその拡張なので AtelIer の下の子会社にする
 #   部門   = そのツールの機能のまとまり
 #   部署・課 = 機能、道具（partners の席 = seats）、作業用エージェント（agents = 役職や作業担当）
 # 実際にツールを作るのはオーナーで、Company は席を持っておき、ツールができたら口（MCP など）を当てる。
@@ -86,32 +87,122 @@ children:
               - { name: "脆弱性課", kind: section, about: "週 1 回の vuln-watch", agents: ["vuln-watch のセッション"] }
               - { name: "セッション監視課", kind: section, about: "サボり・落ちたセッションの処置（session-watch）" }
 
-  - name: "CharacterDesigner"
+  - name: "AtelIer"
     kind: company
-    staff_id: characterdesigner
-    about: "チャットで頼むと AI が絵を描く"
+    staff_id: atelier
+    about: "人が使う、AI が使う、AI を使うペイントソフト。Designer 系のツールはこの拡張として載るので、まとめてこの下に置く"
     children:
-      - name: "キャラクター部門"
+      - name: "描画部門"
         kind: division
+        about: "描く道具、AI で描く仕組み、配る Setup.exe（本体）"
         children:
-          - name: "デザイン部"
-            kind: department
-            children:
-              - { name: "設定画課", kind: section, about: "設定画、色指定、三面図（tools/sheet.py）", seats: [character_design] }
-              - { name: "スプライト課", kind: section, about: "ドット絵、歩き・待機のコマ（tools/sprite.py、anim.py）", seats: [sprite] }
           - name: "作画部"
             kind: department
             children:
-              - { name: "作画課", kind: section, about: "チャットで頼んで描く、描き直し（chatdraw）", seats: [illustration, characterdesigner], agents: ["作画担当"] }
-              - { name: "検品課", kind: section, about: "崩れを数字で見る、通す・戻す（tools/check.py）", seats: [art_check], agents: ["作画監督", "checker"] }
-      - name: "美術部門"
-        kind: division
-        children:
+              - { name: "作画課", kind: section, about: "人が描く、言葉で頼んで描く、赤ペンで直す", seats: [atelier, illustration], agents: ["作画担当"] }
+              - { name: "検品課", kind: section, about: "崩れを数字で見る、通す・戻す", seats: [art_check], agents: ["作画監督", "checker"] }
           - name: "美術部"
             kind: department
             children:
               - { name: "背景課", kind: section, about: "背景、小物、舞台", seats: [background_art] }
               - { name: "UI 課", kind: section, about: "アプリの画面の絵、アイコン", seats: [ui_art] }
+      - name: "CharacterDesigner"
+        kind: company
+        staff_id: characterdesigner
+        about: "AtelIer の拡張。設定資料、三面図、表情差分、キャラクターファイル"
+        children:
+          - name: "キャラクター部門"
+            kind: division
+            children:
+              - name: "デザイン部"
+                kind: department
+                children:
+                  - { name: "設定画課", kind: section, about: "設定画、色指定、三面図", seats: [characterdesigner, character_design] }
+                  - { name: "スプライト課", kind: section, about: "歩き・待機のコマ", seats: [sprite] }
+      - name: "3DDesigner"
+        kind: company
+        staff_id: model3d
+        about: "AtelIer の拡張。輪郭や 4 方向の絵から 3D のメッシュを作り、OBJ・GLB に書き出す"
+        children:
+          - name: "モデリング部門"
+            kind: division
+            children:
+              - name: "造形部"
+                kind: department
+                children:
+                  - { name: "モデリング課", kind: section, about: "輪郭・4 方向の絵から 3D のメッシュ", seats: [3ddesigner, model3d] }
+                  - { name: "質感課", kind: section, about: "テクスチャ、マテリアル、色", seats: [texture] }
+          - name: "アニメーション部門"
+            kind: division
+            children:
+              - name: "動き部"
+                kind: department
+                children:
+                  - { name: "リグ課", kind: section, about: "骨と動かし方、表情", seats: [rig] }
+                  - { name: "モーション課", kind: section, about: "歩き・待機・演技のモーション", seats: [motion] }
+          - name: "書き出し部門"
+            kind: division
+            children:
+              - name: "出力部"
+                kind: department
+                children:
+                  - { name: "書き出し課", kind: section, about: "glTF・FBX・VRM の書き出し、映像とゲームへ渡す", seats: [export3d] }
+                  - { name: "レンダリング課", kind: section, about: "静止画と動画のレンダリング", seats: [render3d] }
+      - name: "FashionDesigner"
+        kind: company
+        about: "AtelIer の拡張。服の形を輪郭で作り、3DDesigner に渡す"
+        children:
+          - name: "服飾部門"
+            kind: division
+            children:
+              - name: "服飾部"
+                kind: department
+                children:
+                  - { name: "型紙課", kind: section, about: "輪郭の形と寸法", seats: [fashiondesigner] }
+      - name: "VirtualDesigner"
+        kind: company
+        about: "AtelIer の拡張。アバター・空間・道具をパーツと色で作る"
+        children:
+          - name: "バーチャル部門"
+            kind: division
+            children:
+              - name: "バーチャル部"
+                kind: department
+                children:
+                  - { name: "アバター課", kind: section, about: "アバター・空間・道具", seats: [virtualdesigner] }
+      - name: "LogoDesigner"
+        kind: company
+        about: "AtelIer の拡張。ブランド名と形・色からロゴを作る"
+        children:
+          - name: "ブランド部門"
+            kind: division
+            children:
+              - name: "ロゴ部"
+                kind: department
+                children:
+                  - { name: "ロゴ課", kind: section, about: "ロゴ、タグライン", seats: [logodesigner] }
+      - name: "EmblemDesigner"
+        kind: company
+        about: "AtelIer の拡張。名前とモットーから紋章（エンブレム）を作る"
+        children:
+          - name: "ブランド部門"
+            kind: division
+            children:
+              - name: "紋章部"
+                kind: department
+                children:
+                  - { name: "紋章課", kind: section, about: "盾・クレスト・バッジの紋章", seats: [emblemdesigner] }
+      - name: "StampMaker"
+        kind: company
+        about: "AtelIer の拡張。名前と形から印影（はんこ）を作る"
+        children:
+          - name: "ブランド部門"
+            kind: division
+            children:
+              - name: "印章部"
+                kind: department
+                children:
+                  - { name: "印影課", kind: section, about: "認印・丸印・角印", seats: [stampmaker] }
 
   - name: "NetVision"
     kind: company
@@ -138,7 +229,7 @@ children:
   - name: "映像（これから）"
     kind: company
     staff_id: video
-    about: "映像を作るツール。オーナーの予定"
+    about: "映像を作るツール（リポジトリ MovieMaker。中身はこれから）"
     children:
       - name: "企画部門"
         kind: division
@@ -167,7 +258,7 @@ children:
   - name: "音楽（これから）"
     kind: company
     staff_id: music
-    about: "音を作るツール。オーナーの予定"
+    about: "音を作るツール（リポジトリ RecordingStudio。中身はこれから）"
     children:
       - name: "制作部門"
         kind: division
@@ -204,33 +295,3 @@ children:
             children:
               - { name: "吹き替え課", kind: section, about: "動画に声を当てる", seats: [dubbing] }
               - { name: "文字起こし課", kind: section, about: "音声を文に", seats: [transcribe] }
-
-  - name: "3D（これから）"
-    kind: company
-    staff_id: model3d
-    about: "3D のモデルを作るツール。キャラクターデザインの絵を立体にし、映像とゲームに渡す。オーナーの予定"
-    children:
-      - name: "モデリング部門"
-        kind: division
-        children:
-          - name: "造形部"
-            kind: department
-            children:
-              - { name: "モデリング課", kind: section, about: "設定画から 3D のモデル（キャラクター、小物、舞台）", seats: [model3d] }
-              - { name: "質感課", kind: section, about: "テクスチャ、マテリアル、色", seats: [texture] }
-      - name: "アニメーション部門"
-        kind: division
-        children:
-          - name: "動き部"
-            kind: department
-            children:
-              - { name: "リグ課", kind: section, about: "骨と動かし方、表情", seats: [rig] }
-              - { name: "モーション課", kind: section, about: "歩き・待機・演技のモーション", seats: [motion] }
-      - name: "書き出し部門"
-        kind: division
-        children:
-          - name: "出力部"
-            kind: department
-            children:
-              - { name: "書き出し課", kind: section, about: "glTF・FBX・VRM の書き出し、映像とゲームへ渡す", seats: [export3d] }
-              - { name: "レンダリング課", kind: section, about: "静止画と動画のレンダリング", seats: [render3d] }

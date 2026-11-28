@@ -55,4 +55,3 @@ llama-cpp-python の CUDA 版の Windows の配布は 0.3.4（cu124）までで�
 NVIDIA が PyPI に置いている部品（nvidia-cuda-runtime-cu12、nvidia-cublas-cu12）から取れる。CUDA のツールキットを入れさせる必要は無い。
 同梱の Python には pip が無いので、wheel を zip として自分で取り出し、置き場を sys.path の先頭と DLL の探し先に足してから llama_cpp を読み込む。
 1 回読み込んだあとは替えられないので、取り終えた回は CPU 版のまま動かし、次の起動から GPU 版にする。
-

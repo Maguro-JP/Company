@@ -9,7 +9,7 @@ Windows のアプリウィンドウ（またはブラウザ）から操作する
 ## 入れる（Windows）
 
 [Releases](https://github.com/Maguro-JP/Company/releases) の `Company-Setup.exe` を実行する。
-デスクトップとスタートメニューの「Company」で開く。置き場は自作の AdaptiveAIStudio・CharacterDesigner と同じ並び。
+デスクトップとスタートメニューの「Company」で開く。置き場は自作の AdaptiveAIStudio・AtelIer と同じ並び。
 
 | 置き場 | 中身 | 更新のとき |
 |---|---|---|
@@ -73,16 +73,18 @@ Company はオマケではない。既製品のソフトやユーザーの自作
 各ツールは AI のために作り、同時に人が当たり前に使えるように作る（口と画面の両方が一級。人が使いやすい物は AI も使いやすい）。Company は AI 特化の層で、Company の `/mcp` を 1 つ繋ぐと、つながっている全ツールの道具が `<相手>__<道具>` で出る（AI 側はツールごとの設定を持たない）。
 「会社」の画面の「連携しているツール」に、同じ作者のツールが並ぶ（`company/partners.py`）。
 緑はつながっていて、MCP の口を持つ相手の道具は役職の AI がそのまま使える（名前は `<相手>__<道具>`。例: `netvision__list_devices`）。
-相手の中身には触らず、相手が公開している口だけを使う。境界で責任を分け、台帳は NetVision、絵は CharacterDesigner、
+相手の中身には触らず、相手が公開している口だけを使う。境界で責任を分け、台帳は NetVision、絵は AtelIer と Designer 系（CharacterDesigner ほか）、
 画面での AI 作業は AdaptiveAIStudio、スキルは Ciel に任せる。
 
 | 相手 | 口 | Company からできること |
 |---|---|---|
 | AdaptiveAIStudio | HTTP（`:4174`）、MCP の登録先 | 入っていれば起動のたびに向こうの `aas.config.json` に `/mcp` を自動で書き、向こうから会社を動かせる。プロバイダに選べば、役職の仕事を向こうに頼む |
 | NetVision | HTTP（`:8000`）、MCP（配布版の `NetVision-mcp.bat`、開発中は `python -m app.mcp_server`） | 機器・拠点・保守期限を役職の AI が `netvision__device_summary` などで引く（本物の MCP で list と call を確認。docs/knowledge/tech.md）。置き場は Setup.exe の鍵、`C:\NetVision`、Program Files から自動で探す |
-| CharacterDesigner | ピクチャ\CharacterDesigner | 描いた絵の数を見る |
+| AtelIer | `ProgramData\AtelIer\extensions` | 入っている拡張（Designer 系）の数を見る。会社の形では Designer 系の上に置く |
+| CharacterDesigner（AtelIer の拡張） | ピクチャ\CharacterDesigner | 描いた絵の数を見る |
+| 3DDesigner・VirtualDesigner・EmblemDesigner（AtelIer の拡張） | HTTP `:8766`・`:8770`・`:8768` | 起動していれば疎通を見る |
 | Ciel | `.claude/skills` | 入っているスキルの数を見る |
-| 部署の席（予定） | 席だけ | ビジュアル・映像・音響・ボイス・3D・情報システムの部署ごとの席。ツールができたら口を足す（docs/knowledge/creative-series.md） |
+| 部署の席（予定） | 席だけ | アトリエ（AtelIer と Designer 系）・映像・音響・ボイス・情報システムの部署ごとの席。ツールができたら口を足す（docs/knowledge/creative-series.md） |
 
 自社のツールは共有の登録簿（Windows は `%ProgramData%\Maguro\services.json`、環境変数 `MAGURO_SERVICES` で移せる）に起動時に自分の口を書き、Company はそこから他のツールを読む。Company 自身も `company` として `/mcp` を書く。この決まりに従うツールは、設定なしで Company の画面と /mcp に現れる。
 置き場が違うとき、非公開のツールを足すときは、作業場の data の中の `partners.json` に `{"id", "name", "about", "http", "mcp", "files"}` の形で書く
