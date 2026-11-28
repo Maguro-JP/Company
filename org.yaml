@@ -150,7 +150,7 @@ children:
               - name: "デザイン部"
                 kind: department
                 children:
-                  - { name: "設定画課", kind: section, about: "設定画、色指定、三面図", seats: [characterdesigner, character_design] }
+                  - { name: "設定画課", kind: section, about: "設定画、色指定、三面図", seats: [characterdesigner, character_design], agents: ["キャラデザ担当"] }
                   - { name: "スプライト課", kind: section, about: "歩き・待機のコマ", seats: [sprite] }
       - name: "3DDesigner"
         kind: company
@@ -163,7 +163,7 @@ children:
               - name: "造形部"
                 kind: department
                 children:
-                  - { name: "モデリング課", kind: section, about: "輪郭・4 方向の絵から 3D のメッシュ", seats: [3ddesigner, model3d] }
+                  - { name: "モデリング課", kind: section, about: "輪郭・4 方向の絵から 3D のメッシュ", seats: [3ddesigner, model3d], agents: ["造形担当"] }
                   - { name: "質感課", kind: section, about: "テクスチャ、マテリアル、色", seats: [texture] }
           - name: "アニメーション部門"
             kind: division
@@ -192,7 +192,7 @@ children:
               - name: "服飾部"
                 kind: department
                 children:
-                  - { name: "型紙課", kind: section, about: "輪郭の形と寸法", seats: [fashiondesigner] }
+                  - { name: "型紙課", kind: section, about: "輪郭の形と寸法", seats: [fashiondesigner], agents: ["型紙担当"] }
       - name: "VirtualDesigner"
         kind: company
         staff_id: virtualdesigner
@@ -204,7 +204,7 @@ children:
               - name: "バーチャル部"
                 kind: department
                 children:
-                  - { name: "アバター課", kind: section, about: "アバター・空間・道具", seats: [virtualdesigner] }
+                  - { name: "アバター課", kind: section, about: "アバター・空間・道具", seats: [virtualdesigner], agents: ["アバター担当"] }
       - name: "LogoDesigner"
         kind: company
         staff_id: logodesigner
@@ -216,7 +216,7 @@ children:
               - name: "ロゴ部"
                 kind: department
                 children:
-                  - { name: "ロゴ課", kind: section, about: "ロゴ、タグライン", seats: [logodesigner] }
+                  - { name: "ロゴ課", kind: section, about: "ロゴ、タグライン", seats: [logodesigner], agents: ["ロゴ担当"] }
       - name: "EmblemDesigner"
         kind: company
         staff_id: emblemdesigner
@@ -228,7 +228,7 @@ children:
               - name: "紋章部"
                 kind: department
                 children:
-                  - { name: "紋章課", kind: section, about: "盾・クレスト・バッジの紋章", seats: [emblemdesigner] }
+                  - { name: "紋章課", kind: section, about: "盾・クレスト・バッジの紋章", seats: [emblemdesigner], agents: ["紋章担当"] }
       - name: "StampMaker"
         kind: company
         staff_id: stampmaker
@@ -240,7 +240,7 @@ children:
               - name: "印章部"
                 kind: department
                 children:
-                  - { name: "印影課", kind: section, about: "認印・丸印・角印", seats: [stampmaker] }
+                  - { name: "印影課", kind: section, about: "認印・丸印・角印", seats: [stampmaker], agents: ["印影担当"] }
 
   - name: "NetVision"
     kind: company

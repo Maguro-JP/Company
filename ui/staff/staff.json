@@ -208,5 +208,54 @@
   "name": "声優",
   "role": "台詞を声にする",
   "art": "/staff/creator-voice.png"
+ },
+ {
+  "agent": "キャラデザ担当",
+  "id": "agent-characterdesigner",
+  "name": "キャラデザ担当",
+  "role": "三面図と色指定を描く",
+  "art": "/staff/agent-characterdesigner.png"
+ },
+ {
+  "agent": "造形担当",
+  "id": "agent-3ddesigner",
+  "name": "造形担当",
+  "role": "絵から立体を起こす",
+  "art": "/staff/agent-3ddesigner.png"
+ },
+ {
+  "agent": "型紙担当",
+  "id": "agent-fashiondesigner",
+  "name": "型紙担当",
+  "role": "服の輪郭と寸法を作る",
+  "art": "/staff/agent-fashiondesigner.png"
+ },
+ {
+  "agent": "アバター担当",
+  "id": "agent-virtualdesigner",
+  "name": "アバター担当",
+  "role": "アバターと部屋を組む",
+  "art": "/staff/agent-virtualdesigner.png"
+ },
+ {
+  "agent": "ロゴ担当",
+  "id": "agent-logodesigner",
+  "name": "ロゴ担当",
+  "role": "ロゴの形と配色を作る",
+  "art": "/staff/agent-logodesigner.png"
+ },
+ {
+  "agent": "紋章担当",
+  "id": "agent-emblemdesigner",
+  "name": "紋章担当",
+  "role": "紋章の形と飾りを作る",
+  "art": "/staff/agent-emblemdesigner.png"
+ },
+ {
+  "agent": "印影担当",
+  "id": "agent-stampmaker",
+  "name": "印影担当",
+  "role": "印影の字配りを作る",
+  "art": "/staff/agent-stampmaker.png"
  }
 ]
