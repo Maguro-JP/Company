@@ -16,6 +16,8 @@ from .config import DATA_DIR
 
 TASKS_PATH = DATA_DIR / "tasks.json"
 STATUSES = ("todo", "doing", "done", "failed")
+# 仕事の種類ごとの既定の担当。オーナーは種類だけ選べば、誰に回すかを考えなくてよい
+KINDS = {"開発": "builder", "資料": "cmo", "調査": "cto", "トラブル": "ops", "その他": "ceo"}
 LABELS = {"todo": "未着手", "doing": "作業中", "done": "完了", "failed": "うまくいかず"}
 _LOCK = threading.Lock()
 
@@ -41,12 +43,14 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def add(title: str, role: str = "ceo", note: str = "", by: str = "owner", priority: int = 2,
-        path: Path | None = None) -> dict[str, Any]:
+def add(title: str, role: str = "", note: str = "", by: str = "owner", priority: int = 2,
+        path: Path | None = None, kind: str = "その他", night: bool = False) -> dict[str, Any]:
     title = (title or "").strip()
     if not title:
         return {"error": "タスクの題が空です"}
-    row = {"id": uuid.uuid4().hex[:8], "title": title[:200], "note": note[:2000], "role": role or "ceo",
+    kind = kind if kind in KINDS else "その他"
+    row = {"id": uuid.uuid4().hex[:8], "title": title[:200], "note": note[:2000], "role": role or KINDS[kind],
+           "kind": kind, "night": bool(night),
            "by": by, "priority": max(1, min(3, int(priority))), "status": "todo",
            "created": _now(), "updated": _now(), "run_id": None, "result": ""}
     with _LOCK:
@@ -67,7 +71,7 @@ def listing(status: str | None = None, role: str | None = None, path: Path | Non
 
 
 def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, Any]:
-    allowed = {"title", "note", "role", "status", "priority", "run_id", "result", "source", "ext_id"}
+    allowed = {"title", "note", "role", "status", "priority", "run_id", "result", "source", "ext_id", "kind", "night"}
     if "status" in fields and fields["status"] not in STATUSES:
         return {"error": f"状態は {', '.join(STATUSES)} のどれかです"}
     with _LOCK:
@@ -104,13 +108,32 @@ def remove(task_id: str, path: Path | None = None) -> dict[str, Any]:
     return {"removed": task_id}
 
 
-def next_todo(path: Path | None = None) -> dict[str, Any] | None:
+def next_todo(path: Path | None = None, night: bool = False) -> dict[str, Any] | None:
+    """昼は「夜に回す」以外を、夜は「夜に回す」と急ぎ（トラブル）を拾う。急ぎは昼も夜も先に拾う。"""
     todo = listing("todo", path=path)
+    if night:
+        todo = [t for t in todo if t.get("night") or t["priority"] == 1]
+    else:
+        todo = [t for t in todo if not t.get("night") or t["priority"] == 1]
     return todo[0] if todo else None
+
+
+def urgent(path: Path | None = None) -> dict[str, Any] | None:
+    u = [t for t in listing("todo", path=path) if t["priority"] == 1 and t.get("kind") == "トラブル"]
+    return u[0] if u else None
+
+
+GUIDE = {
+    "開発": "作って、テストを流し、通ったものだけコミットしてください。",
+    "資料": "オーナーがそのまま使える形（見出しと箇条書きの Markdown）で docs/ に書き、置き場を結果に書いてください。",
+    "調査": "一次情報で確かめ、分かったことと根拠を書いてください。推測は推測と書いてください。",
+    "トラブル": "まず影響を確かめ、直せるものは直し、直せないものは何が要るかを書いてください。",
+}
 
 
 def instruction_for(row: dict[str, Any]) -> str:
     return f"タスク「{row['title']}」をやってください。" + (f"\n補足: {row['note']}" if row.get("note") else "") + \
+        (f"\n{GUIDE[row['kind']]}" if row.get("kind") in GUIDE else "") + \
         "\n終えたら、何をしたかと結果を 3 行以内で書いてください。"
 
 

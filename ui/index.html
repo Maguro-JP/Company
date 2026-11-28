@@ -392,10 +392,22 @@
       </div>
       <form id="taskForm" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
         <input id="taskTitle" placeholder="やることを書いて Enter（勤務中の社員が拾います）" style="flex:1;min-width:200px;width:auto">
-        <select id="taskRole" title="担当" style="width:auto"></select>
+        <select id="taskKind" title="種類。担当は種類から決まります" style="width:auto"></select>
+        <select id="taskRole" title="担当（おまかせなら種類から決まります）" style="width:auto"><option value="">担当はおまかせ</option></select>
+        <label class="small" title="日勤の退社後に夜勤組が片付けます" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="taskNight">🌙 夜に回す</label>
         <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
         <button class="btn primary" type="submit">積む</button>
       </form>
+      <details id="watchBox" style="margin-bottom:8px">
+        <summary class="small">監視（落ちたら昼でも夜でもトラブル対応を急ぎで回します）<span id="watchSummary"></span></summary>
+        <form id="watchForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+          <input id="watchTarget" placeholder="https://… か、つないだツールの id（netvision など）" style="flex:1;min-width:220px;width:auto">
+          <input id="watchName" placeholder="呼び名（空でもよい）" style="width:auto;min-width:120px">
+          <button class="btn primary" type="submit">見張る</button>
+          <button class="btn" type="button" id="watchCheck">↻ 今すぐ見る</button>
+        </form>
+        <div id="watchList"></div>
+      </details>
       <details id="linksBox" style="margin-bottom:8px">
         <summary class="small">外のタスク管理をつなぐ（Todoist、GitHub Issues、MCP を持つサービス）<span id="linksSummary"></span></summary>
         <form id="linkForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
@@ -1093,7 +1105,9 @@
     let d;
     try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
     const sel = $('taskRole');
-    if (!sel.options.length) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    if (sel.options.length <= 1) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    const ks = $('taskKind');
+    if (!ks.options.length) for (const k of Object.keys(d.kinds)) ks.add(new Option(k, k, k === '開発', k === '開発'));
     const list = $('tasksList'); list.innerHTML = '';
     $('tasksEmpty').style.display = d.tasks.length ? 'none' : '';
     const n = s => d.tasks.filter(t => t.status === s).length;
@@ -1108,7 +1122,7 @@
       const txt = document.createElement('div'); txt.style.flex = '1';
       txt.innerHTML = `<div style="${done ? 'text-decoration:line-through;opacity:.6' : ''}"></div><div class="small muted"></div>`;
       txt.firstChild.textContent = t.title;
-      txt.lastChild.textContent = `${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
+      txt.lastChild.textContent = `${t.night ? '🌙 ' : ''}${t.kind ? t.kind + '・' : ''}${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
       const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '消す';
       del.onclick = () => taskPost(t.id, {remove: true});
       row.append(box, txt, del); list.append(row);
@@ -1122,8 +1136,8 @@
     ev.preventDefault();
     const title = $('taskTitle').value.trim(); if (!title) return;
     await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({title, role: $('taskRole').value, priority: +$('taskPri').value})});
-    $('taskTitle').value = ''; loadTasks();
+      body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
+    $('taskTitle').value = ''; $('taskNight').checked = false; loadTasks();
   });
   const LINK_HINT = {
     todoist: ['', 'Todoist の設定 → 連携 → 開発者 の API トークン。開いている仕事を取り込み、終えたら向こうでも完了にします'],
@@ -1168,6 +1182,36 @@
     const n = (r.synced || []).reduce((a, x) => a + (x.added || 0), 0);
     toast(`${n} 件取り込みました`);
   });
+  const WATCH = {ok: '🟢 動いています', down: '🔴 落ちています', unknown: '⚪ まだ見ていません'};
+  async function loadWatches(post) {
+    let d;
+    try {
+      d = await (await fetch('/api/watches', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
+    } catch (e) { return; }
+    if (d.error) { toast(d.error); return loadWatches(); }
+    const rows = d.watches || [];
+    const down = rows.filter(w => w.status === 'down').length;
+    $('watchSummary').textContent = rows.length ? `（${rows.length} 件${down ? '・落ちている ' + down : ''}）` : '';
+    if (down) $('watchBox').open = true;
+    const list = $('watchList'); list.innerHTML = '';
+    for (const w of rows) {
+      const row = document.createElement('div'); row.className = 'small';
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0';
+      const t = document.createElement('span'); t.style.flex = '1';
+      t.textContent = `${WATCH[w.status] || w.status}　${w.name}${w.detail ? '・' + w.detail : ''}${w.checked ? '・' + w.checked.slice(11, 16) : ''}`;
+      const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '外す';
+      del.onclick = () => loadWatches({remove: w.id});
+      row.append(t, del); list.append(row);
+    }
+  }
+  $('watchForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    await loadWatches({target: $('watchTarget').value, name: $('watchName').value});
+    $('watchTarget').value = ''; $('watchName').value = '';
+    loadWatches({check: true}).then(loadTasks);
+  });
+  $('watchCheck').addEventListener('click', () => loadWatches({check: true}).then(loadTasks));
+  loadWatches(); setInterval(() => loadWatches(), 60000);
   loadLinks();
   loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });

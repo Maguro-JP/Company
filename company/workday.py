@@ -11,14 +11,14 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import ideas, runner, task_links, tasks
+from . import ideas, monitor, runner, task_links, tasks
 
 START_HOUR = 9
 END_HOUR = 18
 REST_MINUTES = 30
 FIRST_DELAY = 600
-# 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに手の掛かる作業（作る、直す、見回る）を受け持ち、
-# 判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
+# 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに「夜に回す」と頼まれた仕事（開発、資料の準備、調査）、
+# 監視とトラブル対応、作る仕事を受け持つ。判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
 NIGHT_ROLES = ("builder", "cto", "ops")
 NIGHT_BUILDS = 2  # 夜通し回し続けて朝に読み切れない量を残さないため  # 起動直後はオーナーの操作を先に受ける
 
@@ -44,10 +44,15 @@ class Day:
 
 def next_job(now: datetime, day: Day, adopted: list[dict[str, Any]], busy: bool,
              todo: dict[str, Any] | None = None, start: int = START_HOUR, end: int = END_HOUR,
-             night_todo: dict[str, Any] | None = None, night_enabled: bool = True) -> dict[str, Any] | None:
-    """今やる仕事を 1 つ選ぶ。人の一日と同じ順にする: 朝会、頼まれた仕事、自分で見つけた仕事。"""
+             night_todo: dict[str, Any] | None = None, night_enabled: bool = True,
+             urgent: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """今やる仕事を 1 つ選ぶ。人の一日と同じ順にする: 朝会、頼まれた仕事、自分で見つけた仕事。
+    トラブルは別で、昼でも夜でも、休憩中でも朝会の前でも先に拾う（人の会社の当番と同じ）。"""
     if start <= now.hour < end:
         day.reset(now.date().isoformat())
+    if urgent and not busy and (night_enabled or start <= now.hour < end):
+        return {"kind": "task", "target": urgent["role"], "id": urgent["id"],
+                "label": f"トラブル対応中: {urgent['title'][:40]}"}
     if now.hour < start:
         return _night_job(now, day, busy, night_todo, night_enabled)
     if now.hour >= end:
@@ -144,14 +149,17 @@ class Workday:
         tasks.sync({r.id: r for r in runner.REGISTRY.all()})
         if now.minute % 15 == 0:  # 外のタスク管理は 15 分おきに見に行く（向こうに負担をかけない）
             task_links.sync_all()
+        if now.minute % monitor.INTERVAL_MIN == 0:
+            for row in monitor.check_all():
+                self.log.append(f"{now:%H:%M} 監視: {row['name']} が{'落ちました' if row['status'] == 'down' else '戻りました'}（{row['detail']}）")
         was_busy = self.busy()
         if not was_busy and self.current:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
-        night_todo = next((t for t in tasks.listing("todo") if t["role"] in NIGHT_ROLES), None)
         job = next_job(now, self.day, _adopted(), was_busy, tasks.next_todo(),
-                       night_todo=night_todo, night_enabled=self.night_enabled)
+                       night_todo=tasks.next_todo(night=True), night_enabled=self.night_enabled,
+                       urgent=tasks.urgent())
         if job is None:
             return
         self.current = job["label"]
