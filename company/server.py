@@ -103,6 +103,34 @@ def api_hardware() -> dict[str, Any]:
     return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx)}
 
 
+@app.get("/api/ideas")
+def api_ideas(limit: int = 50) -> dict[str, Any]:
+    """溜まっているアイデアと提案（新しい順）。"""
+    from . import ideas  # noqa: PLC0415
+    return {"ideas": ideas.listing(limit)}
+
+
+@app.post("/api/ideas")
+async def api_ideas_generate(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """アイデアと提案を出す。IDEAMAN がつながれば溜まった案を、無ければ会社の状態と材料から出す。"""
+    import asyncio  # noqa: PLC0415
+    from . import ideas  # noqa: PLC0415
+    count = int((body or {}).get("count") or 5)
+    return await asyncio.to_thread(ideas.generate, max(1, min(count, 20)))
+
+
+@app.post("/api/ideas/{idea_id}/rate")
+def api_ideas_rate(idea_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    from . import ideas  # noqa: PLC0415
+    return ideas.rate(idea_id, int(body.get("score", 0)))
+
+
+@app.post("/api/ideas/{idea_id}/adopt")
+def api_ideas_adopt(idea_id: str) -> dict[str, Any]:
+    from . import ideas  # noqa: PLC0415
+    return ideas.adopt(idea_id)
+
+
 @app.get("/api/gpu")
 def api_gpu(check: bool = False) -> dict[str, Any]:
     """内蔵エンジンの GPU 版の状態。check=true で取り先が生きているかも見る（取らない）。"""

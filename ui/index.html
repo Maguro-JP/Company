@@ -261,6 +261,7 @@
     <button data-view="settings">設定<span class="key">Ctrl+5</span></button>
   </div></div>
   <div class="menu"><button>会社</button><div class="list">
+    <button data-act="ideas">アイデアと提案を出す</button>
     <button data-act="org">会社の形</button>
     <button data-act="partners">連携しているツール</button>
     <button data-act="sync-repos">リポジトリを子会社として取り込む</button>
@@ -312,6 +313,7 @@
         <div class="row">
           <span class="hint" id="targetHint">対象: 未選択</span>
           <span class="spacer"></span>
+          <button class="btn" id="ideaBtn" title="企画部門に案を出させ、選んだ案を指示にする">💡 案</button>
           <button class="btn" id="micBtn" title="声で指示する。もう一度押すか、黙ると止まる。最後に「実行」と言うとそのまま実行する">🎤 声で</button>
           <button class="btn danger" id="stopBtn" style="display:none">停止</button>
           <button class="btn primary" id="runBtn">実行</button>
@@ -366,6 +368,16 @@
 <!-- 会社 -->
 <div class="view" id="view-company">
   <div class="company-wrap">
+    <section id="ideasPanel" style="margin-bottom:20px">
+      <div class="toolbar" style="position:static;border:0;padding:0 0 8px">
+        <h2 style="margin:0;font-size:16px;font-weight:600">アイデアと提案（企画部門）</h2>
+        <span class="small" id="ideasSummary"></span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="ideasMake" title="IDEAMAN がつながっていれば溜まった案を、無ければ会社の状態と材料から案を出す">💡 案を出す</button>
+      </div>
+      <div class="small muted" id="ideasEmpty">まだ案がありません。「案を出す」を押すと、会社の今の状態から次の一手の提案と、材料を掛け合わせた着想が並びます。</div>
+      <div id="ideasList"></div>
+    </section>
     <div class="toolbar" style="position:static;border:0;padding:0 0 12px">
       <h2 style="margin:0;font-size:16px;font-weight:600">会社の形</h2>
       <span class="small" id="orgSummary"></span>
@@ -508,7 +520,7 @@
     try { localStorage.setItem('view', name); } catch (_) {}
     if (name === 'history') loadHistory();
     if (name === 'deliverables') loadDeliverables();
-    if (name === 'company') { loadOrg(); loadPartners(); }
+    if (name === 'company') { loadIdeas(); loadOrg(); loadPartners(); }
   };
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   const showSettings = (sec) => {
@@ -537,6 +549,7 @@
       case 'quit': window.close(); break;
       case 'run': $('runBtn').click(); break;
       case 'stop': $('stopBtn').click(); break;
+      case 'ideas': show('company'); $('ideasMake').click(); break;
       case 'org': show('company'); break;
       case 'partners': show('company'); setTimeout(() => $('partners').scrollIntoView({ behavior: 'smooth' }), 100); break;
       case 'sync-repos': show('company'); $('syncRepos').click(); break;
@@ -978,6 +991,34 @@
       $('delivDoc').innerHTML = `<h2>${esc(title || path)}</h2><div class="meta">${esc(path)}</div><pre>${esc(f.content)}</pre>`;
     } catch (e) { $('delivDoc').innerHTML = `<div class="note err">${esc(e.message)}</div>`; }
   };
+
+  // ---------- アイデアと提案 ----------
+  const srcLabel = { 'IDEAMAN': 'IDEAMAN', '気づき': '会社の状態から', '着想': '材料の掛け合わせ' };
+  const renderIdeas = (rows) => {
+    $('ideasEmpty').style.display = rows.length ? 'none' : '';
+    $('ideasSummary').textContent = rows.length ? `${rows.length} 件。採用 ${rows.filter((r) => r.status === 'adopted').length}` : '';
+    $('ideasList').innerHTML = rows.map((r) => `<div class="cat" data-id="${esc(r.id)}"><div class="lbl"><span class="pill">${esc(r.kind)}</span> ${esc(r.text)}<div class="small muted">${esc(srcLabel[r.source] || r.source)}${r.role ? ' · 渡す先 ' + esc(r.role) : ''}${r.status === 'adopted' ? ' · 採用済み' : ''}</div></div>
+      <span style="white-space:nowrap"><button class="btn sm" data-rate="1" title="良い（評価で育つ）" ${r.score === 1 ? 'style="border-color:var(--ok)"' : ''}>👍</button> <button class="btn sm" data-rate="-1" title="いまいち" ${r.score === -1 ? 'style="border-color:var(--err)"' : ''}>👎</button> <button class="btn sm primary" data-adopt="1" title="この案を役職への指示にする">指示にする</button></span></div>`).join('');
+  };
+  const loadIdeas = async () => { try { renderIdeas((await api('/api/ideas')).ideas); } catch (e) { /* 画面は空のまま */ } };
+  $('ideasMake').addEventListener('click', async () => {
+    const b = $('ideasMake'); b.disabled = true; b.textContent = '考えています…';
+    try { const r = await api('/api/ideas', { method: 'POST', body: JSON.stringify({ count: 5 }) }); toast(r.made.length ? `${r.made.length} 件の案を出しました（${r.sources.map((x) => srcLabel[x] || x).join('、')}）` : '新しい案はありませんでした'); await loadIdeas(); }
+    catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = '💡 案を出す'; }
+  });
+  $('ideasList').addEventListener('click', async (e) => {
+    const row = e.target.closest('[data-id]'); if (!row) return;
+    const id = row.dataset.id;
+    const rb = e.target.closest('button[data-rate]');
+    if (rb) { await api(`/api/ideas/${id}/rate`, { method: 'POST', body: JSON.stringify({ score: parseInt(rb.dataset.rate, 10) }) }); loadIdeas(); return; }
+    if (e.target.closest('button[data-adopt]')) {
+      const r = await api(`/api/ideas/${id}/adopt`, { method: 'POST' });
+      if (r.error) { toast(r.error); return; }
+      show('work'); setTarget('role', r.role); $('instruction').value = r.instruction; $('instruction').focus();
+      toast('案を指示の欄に入れました。「実行」で役職が動きます');
+    }
+  });
+  $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
 
   // ---------- 会社の形 ----------
   let staffByCompany = {};

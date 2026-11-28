@@ -87,6 +87,8 @@ Company はオマケではない。既製品のソフトやユーザーの自作
 | Ciel | `.claude/skills` | 入っているスキルの数を見る |
 | 部署の席（予定） | 席だけ | アトリエ（AtelIer と Designer 系）・映像・音響・ボイス・情報システムの部署ごとの席。ツールができたら口を足す（docs/knowledge/creative-series.md） |
 
+「会社」の画面の「アイデアと提案」（仕事の画面の「💡 案」、メニューの「会社」→「アイデアと提案を出す」）で、企画部門が案を出す。IDEAMAN がつながっていれば溜まった案を受け取り、無ければ会社の状態（予定のままの席、答えの無い判断待ち、止まった実行）から次の一手を提案し、会社の材料を掛け合わせて着想を出す。👍 / 👎 で評価し（IDEAMAN の案は評価を返して育てる）、「指示にする」で役職への指示の欄に入る（`company/ideas.py`、`/api/ideas`）。
+
 自社のツールは共有の登録簿（Windows は `%ProgramData%\Maguro\services.json`、環境変数 `MAGURO_SERVICES` で移せる）に起動時に自分の口を書き、Company はそこから他のツールを読む。Company 自身も `company` として `/mcp` を書く。この決まりに従うツールは、設定なしで Company の画面と /mcp に現れる。
 置き場が違うとき、非公開のツールを足すときは、作業場の data の中の `partners.json` に `{"id", "name", "about", "http", "mcp", "files"}` の形で書く
 （`POST /api/partners` でも書ける）。public のリポジトリなので、非公開のツールの名前はコードに書かない。
