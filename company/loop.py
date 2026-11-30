@@ -81,7 +81,14 @@ def run_loop(
             # 途中の往復を落とし、道具なしで答えだけを書かせる（3B・8192 の実走で 3 回目の道具のあとに起きた）
             if "コンテキスト長" in str(exc) and len(history) > 1:
                 emit({"type": "status", "role": role, "text": "文脈がいっぱいになったので、ここまでで分かったことから答えをまとめさせます"})
-                notes = "\n".join(str(h.get("content", ""))[:300] for h in history[1:] if isinstance(h, dict))[-1500:]
+                # 道具の結果だけを渡す。自分の書いた道具の呼び出しを見せると、小さい模型は答えの代わりにそれを真似る
+                # （3B の実走で、答えに read_file の JSON が混ざった）。先に読んだ物から順に、同じ結果は 1 回だけ
+                seen: list[str] = []
+                for h in history[1:]:
+                    c = str(h.get("content", "")) if isinstance(h, dict) and h.get("role") == "user" else ""
+                    if c and c[:1200] not in seen:
+                        seen.append(c[:1200])
+                notes = "\n---\n".join(seen)[:4000]
                 history = [provider.user_message(task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + notes +
                                                  "\n\n道具は使わずに、答えだけを短く書いてください。")]
                 try:

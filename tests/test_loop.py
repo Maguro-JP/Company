@@ -320,6 +320,7 @@ class ContextOverflowTest(unittest.TestCase):
                                 assistant_message={"role": "assistant", "content": "調べます"}, usage={})
                 if tools:
                     raise ProviderError("コンテキスト長（8192）を超えました。")
+                P.final_prompt = history[0]["content"]
                 return Turn(text="会社の名前は Company です", tool_calls=[], assistant_message={}, usage={})
 
         from company.tools import ToolSpec
@@ -328,6 +329,8 @@ class ContextOverflowTest(unittest.TestCase):
         r = run_loop(P(), "s", "会社の名前は？", tools, events.append, max_turns=5)
         self.assertEqual((r.stopped_reason, r.final_text), ("done", "会社の名前は Company です"))
         self.assertTrue(any("まとめさせます" in e.get("text", "") for e in events))
+        self.assertIn("結果: " + "x" * 50, P.final_prompt)  # 道具の結果は渡す
+        self.assertNotIn("調べます", P.final_prompt)  # 自分の道具の呼び出しは渡さない
 
 
 

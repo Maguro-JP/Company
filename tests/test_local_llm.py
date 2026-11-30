@@ -226,7 +226,9 @@ class ToolCallParseTest(unittest.TestCase):
         from company.local_llm import BuiltinProvider
         p = BuiltinProvider.__new__(BuiltinProvider)
         raw = '<tool_call>{"name": "read_file", "arguments": {"path": "a"}}</tool_call>'
-        self.assertEqual(p._turn_from(raw, {}, []).text, '{"name": "read_file", "arguments": {"path": "a"}}')
+        # 道具なしの回に道具の形だけを書いたら、答えは空（道具の JSON を答えとして残さない。空なら作業は失敗と理由になる）
+        t = p._turn_from(raw, {}, [])
+        self.assertEqual((t.text, t.tool_calls), ("", []))
         self.assertEqual(p._turn_from(raw, {}, [object()]).tool_calls[0].name, "read_file")
 
     def test_braces_inside_strings_do_not_break_parsing(self):
@@ -284,4 +286,18 @@ class IdleUnloadTest(unittest.TestCase):
         self.assertFalse(local_llm.unload_if_idle(1000.0 + 60))
         self.assertTrue(local_llm.unload_if_idle(1000.0 + local_llm.IDLE_UNLOAD_SEC + 1))
         self.assertEqual(local_llm._ENGINES, {})
+
+
+class StripToolShapesTest(unittest.TestCase):
+    """道具なしの回の返事から道具の形を落とす（3B の実走で、作業の結果に read_file の JSON が載った）。"""
+
+    def test_drops_fenced_and_bare_calls_keeps_prose_and_other_json(self):
+        fence = "`" * 3
+        raw = (fence + 'json\n{\n  "name": "read_file",\n  "arguments": {"path": "data/"}\n}\n' + fence +
+               '\n会社の名前は Company です。\n{"name": "x", "arguments": {}}\n設定は {"a": 1} です。<tool_call>')
+        out = local_llm.strip_tool_shapes(raw)
+        self.assertNotIn("read_file", out)
+        self.assertNotIn('"arguments"', out)
+        self.assertIn("会社の名前は Company です。", out)
+        self.assertIn('{"a": 1}', out)
 
