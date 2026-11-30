@@ -296,3 +296,40 @@ class FinalAnswerTest(unittest.TestCase):
         self.assertEqual(r.stopped_reason, "max_turns")
         self.assertEqual(r.final_text, "会社は順調です。")
         self.assertTrue(any(e["type"] == "text" for e in events))
+
+class ContextOverflowTest(unittest.TestCase):
+    """道具の結果で文脈が溢れたら、途中を落として道具なしで答えをまとめさせる（3B・8192 の実走で起きた）。"""
+
+    def test_overflow_turns_into_a_final_answer(self):
+        from company.loop import run_loop
+        from company.providers import ProviderError, ToolCall, Turn
+
+        class P:
+            calls = 0
+
+            def user_message(self, text):
+                return {"role": "user", "content": text}
+
+            def tool_results(self, results):
+                return [{"role": "user", "content": "結果: " + r} for _, r in results]
+
+            def complete(self, system, history, tools, temperature):
+                P.calls += 1
+                if P.calls == 1:
+                    return Turn(text="", tool_calls=[ToolCall(id="1", name="echo", arguments={})],
+                                assistant_message={"role": "assistant", "content": "調べます"}, usage={})
+                if tools:
+                    raise ProviderError("コンテキスト長（8192）を超えました。")
+                return Turn(text="会社の名前は Company です", tool_calls=[], assistant_message={}, usage={})
+
+        from company.tools import ToolSpec
+        tools = {"echo": (ToolSpec(name="echo", description="", parameters={"type": "object", "properties": {}}), lambda a: "x" * 50)}
+        events = []
+        r = run_loop(P(), "s", "会社の名前は？", tools, events.append, max_turns=5)
+        self.assertEqual((r.stopped_reason, r.final_text), ("done", "会社の名前は Company です"))
+        self.assertTrue(any("まとめさせます" in e.get("text", "") for e in events))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -234,6 +234,40 @@ LOAD_RETRIES = 6
 LOAD_WAIT = 3.0
 
 
+class _mmap_only:
+    """メモリより大きい模型を読むとき、llama.cpp が CPU 向けに重みを並べ替えた写し（AMX などの
+    extra buffer）を作らないようにする。写しは模型と同じ大きさをメモリに取るので、mmap でディスクから
+    読む意味が消え、「unable to allocate AMX buffer」で落ちる（32B を 16 GB の機械で読んだときに起きた）。
+    llama-cpp-python の引数に無いので、既定の model params を一時的に差し替える。"""
+
+    def __init__(self, on: bool):
+        self.on = on
+        self.saved = None
+
+    def __enter__(self):
+        if not self.on:
+            return self
+        try:
+            from llama_cpp import llama_cpp as c  # noqa: PLC0415
+        except ImportError:
+            return self
+        if "use_extra_bufts" not in [f[0] for f in c.llama_model_params._fields_]:
+            return self  # 古い版にはこの写しが無い
+        self.mod, self.saved = c, c.llama_model_default_params
+
+        def params():
+            p = self.saved()
+            p.use_extra_bufts = False
+            return p
+        c.llama_model_default_params = params
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved is not None:
+            self.mod.llama_model_default_params = self.saved
+        return False
+
+
 def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=None, extra: dict | None = None):
     """取り終えた直後のモデルは、Windows では読めないことがある（ウイルス対策の検査が新しい大きなファイルを掴んでいる間、
     llama.cpp の「Failed to load model from file」になる。Windows の実走 run 46 で、取り終えて 0.04 秒後に起きた）。
@@ -241,10 +275,13 @@ def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=Non
     import time  # noqa: PLC0415
     sleep = sleep or time.sleep
     last: Exception | None = None
+    extra = dict(extra or {})
+    no_extra_bufts = extra.pop("_no_extra_bufts", False)
     for attempt in range(LOAD_RETRIES):
         try:
-            return Llama(model_path=str(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False,
-                         use_mmap=True, use_mlock=False, **(extra or {}))
+            with _mmap_only(no_extra_bufts):
+                return Llama(model_path=str(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False,
+                             use_mmap=True, use_mlock=False, **extra)
         except (ValueError, RuntimeError, OSError) as exc:
             last = exc
             try:
@@ -281,6 +318,8 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
                     extra["flash_attn"] = True
                 if p["kv_q8"]:
                     extra.update(type_k=8, type_v=8)  # GGML_TYPE_Q8_0
+                if p["slow"]:
+                    extra["_no_extra_bufts"] = True
                 LAST_PLAN.clear()
                 LAST_PLAN.update(p)
             try:

@@ -77,6 +77,25 @@ def run_loop(
         try:
             result = provider.complete(system, history, specs, temperature)
         except ProviderError as exc:
+            # 道具の結果が積もって文脈に入りきらなくなった。人ならメモを見返して結論を書く場面なので、
+            # 途中の往復を落とし、道具なしで答えだけを書かせる（3B・8192 の実走で 3 回目の道具のあとに起きた）
+            if "コンテキスト長" in str(exc) and len(history) > 1:
+                emit({"type": "status", "role": role, "text": "文脈がいっぱいになったので、ここまでで分かったことから答えをまとめさせます"})
+                notes = "\n".join(str(h.get("content", ""))[:300] for h in history[1:] if isinstance(h, dict))[-1500:]
+                history = [provider.user_message(task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + notes +
+                                                 "\n\n道具は使わずに、答えだけを短く書いてください。")]
+                try:
+                    result = provider.complete(system, history, [], temperature)
+                except ProviderError as exc2:
+                    emit({"type": "error", "role": role, "text": str(exc2)})
+                    return LoopResult(final_text, turn, tool_calls_total, usage, "error")
+                if result.text:
+                    final_text = result.text
+                    emit({"type": "text", "role": role, "text": result.text, "turn": turn})
+                    emit({"type": "status", "role": role, "text": f"完了（{turn} ターン, {tool_calls_total} ツール呼び出し）"})
+                    return LoopResult(final_text, turn, tool_calls_total, usage, "done")
+                emit({"type": "error", "role": role, "text": str(exc)})
+                return LoopResult(final_text, turn, tool_calls_total, usage, "error")
             emit({"type": "error", "role": role, "text": str(exc)})
             return LoopResult(final_text, turn, tool_calls_total, usage, "error")
 

@@ -390,6 +390,10 @@ def _execute(run: Run, roles: list[str], cadence: str, instruction: str | None) 
             if result.stopped_reason == "stopped":
                 status = "stopped"
                 break
+            if result.stopped_reason == "error" and not result.final_text:
+                # 答えが無いまま落ちたのに「完了」と記録すると、タスクが空の結果で完了になる
+                status = "error"
+                break
             reports.append((load_agent(role).title, result.final_text))
         if reports and run.kind == "cycle" and status == "done":
             path = write_record(config, cadence, reports)
