@@ -146,6 +146,10 @@ def sync(runs: dict[str, Any], path: Path | None = None) -> int:
             continue
         texts = run.final_texts() if hasattr(run, "final_texts") else []
         result = (texts[-1]["text"] if texts else "")[:1000]
-        update(row["id"], path=path, status="done" if run.status == "done" else "failed", result=result)
+        if not result:
+            errs = [e.get("text", "") for e in getattr(run, "events", []) if e.get("type") == "error"]
+            result = "答えが出ませんでした" + (f": {errs[-1][:300]}" if errs else "")
+        ok = run.status == "done" and not result.startswith("答えが出ませんでした")
+        update(row["id"], path=path, status="done" if ok else "failed", result=result)
         changed += 1
     return changed

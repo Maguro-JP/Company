@@ -49,6 +49,19 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(controls.dispatch("task_list", {})["tasks"][0]["by"], "mcp")
 
 
+class EmptyRunTest(unittest.TestCase):
+    def test_run_without_answer_is_failed_with_reason(self):
+        path = Path(tempfile.mkdtemp()) / "t.json"
+        t = tasks.add("調べる", path=path)
+        tasks.update(t["id"], path=path, status="doing", run_id="r")
+        run = mock.Mock(status="done", events=[{"type": "error", "text": "コンテキスト長を超えました"}])
+        run.final_texts.return_value = []
+        tasks.sync({"r": run}, path=path)
+        row = tasks.listing(path=path)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("コンテキスト長", row["result"])
+
+
 class NightAndTroubleTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "tasks.json"
