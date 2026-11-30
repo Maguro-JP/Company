@@ -4,6 +4,10 @@
 標準入出力の偽の MCP サーバーと、Company 自身の /mcp（HTTP）で経路を通す。"""
 
 from __future__ import annotations
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401,E402  本物の登録簿から切り離す
 
 import json
 import os
@@ -81,7 +85,9 @@ class StdioMcpTest(unittest.TestCase):
         out = partners.probe(p)
         self.assertEqual(out["tools"], 1)
         self.assertTrue(out["alive"])
-        self.assertIn("つながりません", out["detail"])
+        # MCP でつながっていれば、常駐していない HTTP の口の失敗を前に出さない（動いている相手が落ちて見えるため）
+        self.assertIn("MCP でつながっています", out["detail"])
+        self.assertNotIn("つながりません", out["detail"])
 
 
 class HttpMcpTest(unittest.TestCase):

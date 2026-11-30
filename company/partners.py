@@ -336,6 +336,10 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["tools"] = len(tools)
             out["tool_names"] = [t["name"] for t in tools]
             out["alive"] = True
+            # MCP でつながっているのに、常駐していない HTTP の口の「つながりません」を前に出すと、
+            # 動いている相手が落ちて見える（IDEAMAN を本物でつないだときに出た）
+            if "つながりません" in out["detail"]:
+                out["detail"] = f"MCP でつながっています（道具 {len(tools)} 個）"
         except PartnerError as exc:
             out["mcp_error"] = str(exc)
     elif mcp and mcp.get("command") and not mcp.get("cwd"):
