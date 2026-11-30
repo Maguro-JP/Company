@@ -408,6 +408,32 @@ def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
     return None
 
 
+_TOOL_BLOCK = re.compile(r"```(?:json)?\s*\{[^`]*?\"name\"\s*:[^`]*?\"arguments\"\s*:[^`]*?\}\s*```", re.S)
+
+
+def strip_tool_shapes(raw: str) -> str:
+    """道具を渡していない回の返事から、道具の呼び出しの形（タグ、```json の塊、裸の JSON）を落として文だけを残す。
+    落とさないと、作業の結果に道具の JSON がそのまま載る。"""
+    text = raw.replace("<tool_call>", "").replace("</tool_call>", "")
+    text = _TOOL_BLOCK.sub("", text)
+    start = text.find("{")
+    while start != -1:
+        found = _first_json_object(text, start)
+        if not found:
+            break
+        body, a, b = found
+        try:
+            obj = json.loads(body)
+        except json.JSONDecodeError:
+            obj = None
+        if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
+            text = text[:a] + text[b:]
+            start = text.find("{", a)
+        else:
+            start = text.find("{", b)
+    return text.strip()
+
+
 def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
     """返答からツール呼び出しを取り出す。無ければ (本文, None)。
 
@@ -537,7 +563,7 @@ class BuiltinProvider:
             text, call = parse_tool_call(raw)
         else:
             # 道具を渡していないのに道具の形を書いたら、それは答えではないので文だけを残す（上限で答えを書かせる 1 回）
-            text, call = raw.replace("<tool_call>", "").replace("</tool_call>", "").strip(), None
+            text, call = strip_tool_shapes(raw), None
         return Turn(
             text=text,
             tool_calls=[call] if call else [],
