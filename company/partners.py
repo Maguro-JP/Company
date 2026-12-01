@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .proc import hidden
 from . import paths
 from .config import ROOT
 from .providers import ToolSpec
@@ -375,8 +376,7 @@ class McpClient:
                     cmd if isinstance(cmd, list) else str(cmd), shell=not isinstance(cmd, list),
                     cwd=self.spec.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                    env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})},
-                )
+                    env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})}, **hidden())
             except OSError as exc:
                 raise PartnerError(f"MCP を起こせません（{cmd}）: {exc}") from exc
         init = self._request("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},

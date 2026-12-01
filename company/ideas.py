@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .proc import hidden
 from .config import DATA_DIR, ROOT
 
 IDEAS_PATH = DATA_DIR / "ideas.jsonl"
@@ -81,7 +82,7 @@ def materials(root: Path | None = None) -> list[str]:
             words.append(str(node["name"]).rstrip("課"))
     try:
         log = subprocess.run(["git", "log", "-30", "--format=%s"], cwd=root or ROOT, capture_output=True,
-                             text=True, timeout=5, check=False).stdout
+                             text=True, timeout=5, check=False, **hidden()).stdout
         for w in re.findall(r"[ァ-ヴー]{3,}|[一-龥]{2,6}", log):
             words.append(w)
     except (OSError, subprocess.SubprocessError):

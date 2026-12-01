@@ -14,6 +14,8 @@ import subprocess
 import sys
 from typing import Any
 
+from .proc import hidden
+
 GB = 1024 ** 3
 
 
@@ -52,7 +54,7 @@ def gpus() -> list[dict[str, Any]]:
         return []
     try:
         out = subprocess.run([exe, "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=5, check=False).stdout
+                             capture_output=True, text=True, timeout=5, check=False, **hidden()).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     found = []
