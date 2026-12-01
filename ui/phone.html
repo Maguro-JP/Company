@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Company</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f7f7f8; --panel: #fff; --border: #d5d8dc; --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #131314; --panel: #1e1f20; --border: #3c3d3f; --text: #e3e3e3; --muted: #9aa0a6; --accent: #8ab4f8; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; } .muted { color: var(--muted); font-size: 13px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin: 12px 0; }
+  input, select, textarea, button { font: inherit; width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+  textarea { min-height: 84px; resize: vertical; }
+  button { background: var(--accent); color: #fff; border: 0; font-weight: 600; margin-top: 10px; }
+  @media (prefers-color-scheme: dark) { button { color: #062e6f; } }
+  .row { display: flex; gap: 8px; margin-top: 8px; } .row > * { flex: 1; }
+  label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; } label.chk input { width: auto; }
+  .task { padding: 10px 0; border-top: 1px solid var(--border); } .task:first-child { border-top: 0; }
+  .done { opacity: .6; } #code { font-size: 28px; letter-spacing: .3em; text-align: center; }
+  #msg { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<h1>Company</h1>
+<div class="muted" id="work"></div>
+
+<div class="card" id="pairBox" hidden>
+  <div>PC の Company で「📱 スマホをつなぐ」を押し、出た 6 桁の数字を入れてください。</div>
+  <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" style="margin-top:10px">
+  <button id="pairBtn">つなぐ</button>
+</div>
+
+<div id="main" hidden>
+  <div class="card">
+    <textarea id="title" placeholder="やってほしいことを書く"></textarea>
+    <div class="row">
+      <select id="kind" aria-label="種類"></select>
+      <select id="pri" aria-label="優先度"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
+    </div>
+    <label class="chk"><input type="checkbox" id="night"> 🌙 夜に回す</label>
+    <button id="send">依頼する</button>
+  </div>
+  <div class="card"><div class="muted" id="sum"></div><div id="list"></div></div>
+</div>
+<div class="muted" id="msg" role="status"></div>
+<script>
+  const $ = id => document.getElementById(id);
+  const say = t => { $('msg').textContent = t; };
+  const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  async function load() {
+    let r; try { r = await fetch('/state'); } catch (e) { say('PC につながりません。同じ Wi-Fi にいるか、PC の Company が開いているか見てください'); return; }
+    const d = await r.json();
+    $('pairBox').hidden = d.paired; $('main').hidden = !d.paired;
+    if (!d.paired) return;
+    $('work').textContent = '社員の今: ' + d.work;
+    if (!$('kind').options.length) for (const k of d.kinds) $('kind').add(new Option(k, k));
+    const n = s => d.tasks.filter(t => t.status === s).length;
+    $('sum').textContent = d.tasks.length ? `未着手 ${n('todo')}・作業中 ${n('doing')}・完了 ${n('done')}` : 'まだ依頼がありません';
+    const list = $('list'); list.textContent = '';
+    for (const t of d.tasks) {
+      const el = document.createElement('div'); el.className = 'task' + (t.status === 'done' ? ' done' : '');
+      const a = document.createElement('div'); a.textContent = (t.night ? '🌙 ' : '') + t.title;
+      const b = document.createElement('div'); b.className = 'muted';
+      b.textContent = `${t.kind || ''}・${d.labels[t.status] || t.status}` + (t.result ? '・' + t.result.slice(0, 120) : '');
+      el.append(a, b); list.append(el);
+    }
+  }
+  $('pairBtn').onclick = async () => {
+    const r = await post('/pair', {code: $('code').value, name: navigator.platform || 'スマホ'});
+    if (r.ok) { say('つながりました'); load(); } else { say((await r.json()).error); }
+  };
+  $('send').onclick = async () => {
+    const title = $('title').value.trim(); if (!title) { say('やってほしいことを書いてください'); return; }
+    const r = await post('/tasks', {title, kind: $('kind').value, priority: +$('pri').value, night: $('night').checked});
+    if (r.ok) { $('title').value = ''; $('night').checked = false; say('依頼しました'); load(); }
+    else if (r.status === 401) { load(); } else { say((await r.json()).error || '依頼できませんでした'); }
+  };
+  load(); setInterval(load, 20000);
+</script>
+</body>
+</html>
