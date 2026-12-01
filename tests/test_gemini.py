@@ -1,6 +1,10 @@
 """Gemini 連携の検証。偽の Gemini API に向けて、両方向を通す。"""
 
 from __future__ import annotations
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401,E402  本物の登録簿から切り離す
 
 import json
 import sys

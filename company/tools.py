@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from .proc import hidden
 from .config import ROOT
 from .providers import ToolSpec
 
@@ -87,8 +88,7 @@ def _run(command: str) -> subprocess.CompletedProcess:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=COMMAND_TIMEOUT_SEC,
-    )
+        timeout=COMMAND_TIMEOUT_SEC, **hidden())
 
 
 def _tests_block_commit(command: str) -> str | None:
@@ -122,7 +122,7 @@ def run_command(args: dict[str, Any]) -> str:
         return _clip(refusal)
     try:
         proc = subprocess.run(
-            command,
+                command,
             shell=True,
             cwd=str(ROOT),
             env=_command_env(),
@@ -130,8 +130,7 @@ def run_command(args: dict[str, Any]) -> str:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=COMMAND_TIMEOUT_SEC,
-        )
+            timeout=COMMAND_TIMEOUT_SEC, **hidden())
     except subprocess.TimeoutExpired:
         return f"タイムアウト（{COMMAND_TIMEOUT_SEC}秒）: {command}"
     out = proc.stdout

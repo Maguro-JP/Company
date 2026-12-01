@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .proc import hidden
 from . import controls, gemini, local_llm, mcp_http, org, partners, repos, runner, updater
 from . import config as config_module
 from . import paths
@@ -388,7 +389,7 @@ def deliverables() -> dict[str, Any]:
     commits: list[dict[str, Any]] = []
     try:
         out = subprocess.run(["git", "log", "--date=iso-strict", "--pretty=%h%x1f%ad%x1f%s", "--stat=120", "-n", "40"],
-                             cwd=ROOT, capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace")
+                             cwd=ROOT, capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace", **hidden())
         block: dict[str, Any] | None = None
         for line in out.stdout.splitlines():
             if "\x1f" in line:

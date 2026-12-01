@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .proc import hidden
 from . import paths
 from .config import ROOT
 from .providers import ToolSpec
@@ -336,6 +337,10 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["tools"] = len(tools)
             out["tool_names"] = [t["name"] for t in tools]
             out["alive"] = True
+            # MCP でつながっているのに、常駐していない HTTP の口の「つながりません」を前に出すと、
+            # 動いている相手が落ちて見える（IDEAMAN を本物でつないだときに出た）
+            if "つながりません" in out["detail"]:
+                out["detail"] = f"MCP でつながっています（道具 {len(tools)} 個）"
         except PartnerError as exc:
             out["mcp_error"] = str(exc)
     elif mcp and mcp.get("command") and not mcp.get("cwd"):
@@ -371,8 +376,7 @@ class McpClient:
                     cmd if isinstance(cmd, list) else str(cmd), shell=not isinstance(cmd, list),
                     cwd=self.spec.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                    env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})},
-                )
+                    env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})}, **hidden())
             except OSError as exc:
                 raise PartnerError(f"MCP を起こせません（{cmd}）: {exc}") from exc
         init = self._request("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},

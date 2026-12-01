@@ -64,11 +64,12 @@ def _prepare_workspace() -> None:
         migrate.ensure_workspace(paths.APP_ROOT, workspace)
     if (workspace / ".git").exists() or not shutil.which("git"):
         return
+    from company.proc import hidden  # noqa: PLC0415
     try:
-        subprocess.run(["git", "init", "-q"], cwd=workspace, check=True, timeout=30)
-        subprocess.run(["git", "add", "-A"], cwd=workspace, check=True, timeout=120)
+        subprocess.run(["git", "init", "-q"], cwd=workspace, check=True, timeout=30, **hidden())
+        subprocess.run(["git", "add", "-A"], cwd=workspace, check=True, timeout=120, **hidden())
         subprocess.run(["git", "-c", "user.name=Company", "-c", "user.email=company@localhost",
-                        "commit", "-q", "-m", "作業場の初期状態"], cwd=workspace, check=True, timeout=120)
+                        "commit", "-q", "-m", "作業場の初期状態"], cwd=workspace, check=True, timeout=120, **hidden())
     except (subprocess.SubprocessError, OSError):
         pass
 
