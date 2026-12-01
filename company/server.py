@@ -151,6 +151,21 @@ def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
 
 
+@app.get("/api/phone")
+def get_phone() -> dict[str, Any]:
+    from . import phone  # noqa: PLC0415
+    return phone.status()
+
+
+@app.post("/api/phone")
+def post_phone(body: dict[str, Any]) -> dict[str, Any]:
+    from . import phone  # noqa: PLC0415
+    if body.get("forget"):
+        phone.forget_all()
+        return phone.status()
+    return phone.start() if body.get("on", True) else phone.stop()
+
+
 @app.get("/api/watches")
 def get_watches() -> dict[str, Any]:
     from . import monitor  # noqa: PLC0415

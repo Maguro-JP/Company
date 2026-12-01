@@ -409,6 +409,18 @@
         <select id="taskPri" title="優先度" style="width:auto"><option value="1">急ぎ</option><option value="2" selected>ふつう</option><option value="3">あとで</option></select>
         <button class="btn primary" type="submit">積む</button>
       </form>
+      <details id="phoneBox" style="margin-bottom:8px">
+        <summary class="small">📱 スマホから依頼する<span id="phoneSummary"></span></summary>
+        <div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn primary" type="button" id="phoneOn">📱 スマホをつなぐ</button>
+          <button class="btn" type="button" id="phoneOff" hidden>閉じる</button>
+          <button class="btn" type="button" id="phoneForget" hidden title="つないだスマホを全部忘れます。もう一度つなぐには数字を入れ直します">つないだスマホを忘れる</button>
+        </div>
+        <div id="phoneHow" class="small" hidden>
+          スマホを PC と同じ Wi-Fi につなぎ、ブラウザで <b id="phoneAddr" style="font-size:16px;user-select:all"></b> を開いて、数字 <b id="phoneCode" style="font-size:22px;letter-spacing:.2em"></b> を入れます（<span id="phoneMin"></span> 分で切れます。1 回つなげば次からは要りません）。
+        </div>
+        <div class="small muted" id="phoneNote">押すまで、PC の外からは何も届きません。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。</div>
+      </details>
       <details id="watchBox" style="margin-bottom:8px">
         <summary class="small">監視（落ちたら昼でも夜でもトラブル対応を急ぎで回します）<span id="watchSummary"></span></summary>
         <form id="watchForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
@@ -1198,6 +1210,22 @@
     const n = (r.synced || []).reduce((a, x) => a + (x.added || 0), 0);
     toast(`${n} 件取り込みました`);
   });
+  async function phone(post) {
+    let d;
+    try { d = await (await fetch('/api/phone', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json(); } catch (e) { return; }
+    if (d.error) { toast(d.error); return; }
+    $('phoneOn').textContent = d.on ? '数字を出し直す' : '📱 スマホをつなぐ';
+    $('phoneOff').hidden = !d.on; $('phoneForget').hidden = !d.devices.length;
+    $('phoneHow').hidden = !(d.on && d.code);
+    $('phoneAddr').textContent = d.address; $('phoneCode').textContent = d.code; $('phoneMin').textContent = d.minutes;
+    $('phoneSummary').textContent = d.on ? `（開いています・つないだスマホ ${d.devices.length} 台）` : (d.devices.length ? `（閉じています・つないだスマホ ${d.devices.length} 台）` : '');
+    $('phoneNote').hidden = d.on && !!d.code;  // 手順を出している間は、同じ案内を二重に出さない
+    $('phoneNote').textContent = d.on ? `つないだスマホのブラウザで ${d.address} を開くと依頼できます。` : '押すまで、PC の外からは何も届きません。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。';
+  }
+  $('phoneOn').addEventListener('click', () => phone({on: true}));
+  $('phoneOff').addEventListener('click', () => phone({on: false}));
+  $('phoneForget').addEventListener('click', () => phone({forget: true}));
+  phone();
   const WATCH = {ok: '🟢 動いています', down: '🔴 落ちています', unknown: '⚪ まだ見ていません'};
   async function loadWatches(post) {
     let d;
