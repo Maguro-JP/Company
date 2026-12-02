@@ -14,6 +14,7 @@ autonomy:
   run_tests: true           # テストを実行する
   commit: true              # コミットする
   push: true                # push してPRを出す
+  can_merge_pull_requests: false # マージはオーナーの確認を経る（cto の禁止事項が参照する）
   decide_roadmap: true      # 次に何を作るかを決める
   decide_pricing: true      # 価格を決める（実際の課金設定は別）
   publish_externally: false # 対外的な文章の公開はオーナーの承認を経る

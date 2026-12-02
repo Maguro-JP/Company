@@ -63,6 +63,16 @@ class PhoneTest(unittest.TestCase):
         paths = sorted(r.path for r in phone.app.routes)
         self.assertEqual(paths, ["/", "/pair", "/state", "/tasks"])
 
+    def test_page_is_read_from_the_program_side_not_the_workspace(self):
+        """スマホのページはプログラム側（APP_ROOT）の ui/ にある。
+
+        作業場（ROOT）から読むと、配布版では作業場に ui/ が写されていないため
+        ページが開けない（FileNotFoundError で 500）。画面（server の UI_DIR）と同じ場所を見る。
+        """
+        from company import paths
+        self.assertEqual(phone.PAGE, paths.APP_ROOT / "ui" / "phone.html")
+        self.assertTrue(phone.PAGE.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

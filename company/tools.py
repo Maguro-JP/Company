@@ -164,6 +164,13 @@ READ_ONLY: dict[str, tuple[ToolSpec, ToolFn]] = {
         ),
         list_files,
     ),
+}
+
+# run_command は読み取り専用には含めない。シェルそのもので、ファイルの作成・上書き・
+# 削除・git push まで何でもできるため、実質は書き込みの道具。読み取り専用の役職
+# （ceo/cfo/ops）に渡すと、書き込み役職を builder/cto/cmo に限る設計が崩れる。
+WRITE: dict[str, tuple[ToolSpec, ToolFn]] = {
+    **READ_ONLY,
     "run_command": (
         ToolSpec(
             name="run_command",
@@ -179,10 +186,6 @@ READ_ONLY: dict[str, tuple[ToolSpec, ToolFn]] = {
         ),
         run_command,
     ),
-}
-
-WRITE: dict[str, tuple[ToolSpec, ToolFn]] = {
-    **READ_ONLY,
     "write_file": (
         ToolSpec(
             name="write_file",

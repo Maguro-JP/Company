@@ -176,6 +176,9 @@ class Workday:
     def start(self) -> None:
         if self._thread:
             return
+        # 再起動前に「作業中」だったタスクは、実行の記録がメモリから消えていて二度と進まない。
+        # 固まったままにせず、理由を残して未着手に戻す
+        tasks.recover_orphans({r.id: r for r in runner.REGISTRY.all()})
 
         def loop() -> None:
             time.sleep(FIRST_DELAY)

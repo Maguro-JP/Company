@@ -24,15 +24,17 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import tasks
-from .config import DATA_DIR, ROOT
+from . import paths, tasks
+from .config import DATA_DIR
 
 STATE_PATH = DATA_DIR / "phone.json"
 PORT = 8787
 CODE_TTL = 600
 MAX_TRIES = 5
 COOKIE = "company_phone"
-PAGE = ROOT / "ui" / "phone.html"
+# ページはプログラム側（APP_ROOT）の ui/ から読む。作業場（ROOT）には配布版で ui/ が
+# 写されていないため、ROOT から読むと配布版でページが開けなかった（server の UI_DIR と同じ場所）
+PAGE = paths.APP_ROOT / "ui" / "phone.html"
 
 _lock = threading.Lock()
 _pair: dict[str, Any] = {"code": "", "until": 0.0, "tries": 0}

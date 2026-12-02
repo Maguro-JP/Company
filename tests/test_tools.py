@@ -65,5 +65,26 @@ class CommitGuardTest(unittest.TestCase):
         self.assertEqual(self._commits(), 2)
 
 
+class ToolsetTest(unittest.TestCase):
+    """読み取り専用の道具セットに、書き込みと同じことができる物が混ざっていないか。
+
+    run_command はシェルそのもので、ファイルの作成・上書き・削除・git push まで何でもできる。
+    「読み取り専用」の役職（ceo/cfo/ops）に渡すと、書き込み役職を builder/cto/cmo に
+    限定する設計が道具の側で崩れる。
+    """
+
+    def test_read_only_toolset_has_no_run_command(self):
+        names = set(toolkit.toolset(False))
+        self.assertNotIn("run_command", names)
+        self.assertNotIn("write_file", names)
+        self.assertIn("read_file", names)
+        self.assertIn("list_files", names)
+
+    def test_writer_toolset_keeps_run_command(self):
+        names = set(toolkit.toolset(True))
+        self.assertIn("run_command", names)
+        self.assertIn("write_file", names)
+
+
 if __name__ == "__main__":
     unittest.main()

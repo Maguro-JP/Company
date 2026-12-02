@@ -15,10 +15,20 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
-from . import controls, partners
+from . import controls, partners, paths
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "company", "version": "0.1.0"}
+
+
+def _version() -> str:
+    """版は VERSION ファイルが正本（updater.current と同じ読み方）。直書きすると版上げでずれる。"""
+    try:
+        return (paths.APP_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0"
+
+
+SERVER_INFO = {"name": "company", "version": _version()}
 
 router = APIRouter()
 _sessions: set[str] = set()
