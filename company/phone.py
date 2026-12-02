@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import tasks
 from .config import DATA_DIR, ROOT
@@ -125,6 +125,23 @@ def _ok(request: Request) -> bool:
 @app.get("/", response_class=HTMLResponse)
 def page() -> str:
     return PAGE.read_text(encoding="utf-8")
+
+
+# ホーム画面に入れるためのアイコンと manifest。登録の前でも渡す（iPhone はアイコンを cookie なしで取りに来る。中身に秘密は無い）
+ICON = ROOT / "ui" / "icon" / "app-256.png"
+MANIFEST = {"name": "Company", "short_name": "Company", "lang": "ja", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#131314", "theme_color": "#131314",
+            "icons": [{"src": "/icon.png", "sizes": "256x256", "type": "image/png"}]}
+
+
+@app.get("/icon.png")
+def icon() -> FileResponse:
+    return FileResponse(ICON, media_type="image/png")
+
+
+@app.get("/manifest.webmanifest")
+def manifest() -> JSONResponse:
+    return JSONResponse(MANIFEST, media_type="application/manifest+json")
 
 
 @app.post("/pair")

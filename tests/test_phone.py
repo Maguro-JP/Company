@@ -24,6 +24,14 @@ class PhoneTest(unittest.TestCase):
         for p in self.patches:
             p.stop()
 
+    def test_home_screen_icon_and_manifest(self):
+        page = self.client.get("/").text
+        self.assertIn('rel="apple-touch-icon" href="/icon.png"', page)   # iPhone のホーム画面のアイコン
+        r = self.client.get("/icon.png")
+        self.assertEqual((r.status_code, r.content[:4]), (200, b"\x89PNG"))   # 登録の前でもアイコンは取れる
+        m = self.client.get("/manifest.webmanifest").json()
+        self.assertEqual((m["start_url"], m["display"]), ("/", "standalone"))
+
     def test_unpaired_phone_can_do_nothing(self):
         self.assertEqual(self.client.get("/state").status_code, 401)
         self.assertEqual(self.client.post("/tasks", json={"title": "x"}).status_code, 401)
@@ -61,7 +69,8 @@ class PhoneTest(unittest.TestCase):
 
     def test_phone_app_exposes_only_request_routes(self):
         paths = sorted(r.path for r in phone.app.routes)
-        self.assertEqual(paths, ["/", "/pair", "/state", "/tasks"])
+        # 足したのはホーム画面のアイコンと manifest だけ（中身に秘密は無い）。設定・鍵・ファイル・道具の口は無い
+        self.assertEqual(paths, ["/", "/icon.png", "/manifest.webmanifest", "/pair", "/state", "/tasks"])
 
 
 if __name__ == "__main__":
