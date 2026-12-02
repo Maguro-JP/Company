@@ -2,8 +2,16 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Company</title>
+<!-- ホーム画面に入れて、アプリのように全画面で開く（iPhone は Safari の共有から「ホーム画面に追加」） -->
+<meta name="theme-color" content="#131314">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Company">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   :root { color-scheme: light dark; --bg: #f7f7f8; --panel: #fff; --border: #d5d8dc; --text: #1f2328; --muted: #5f6672; --accent: #1a66d2; }
   @media (prefers-color-scheme: dark) { :root { --bg: #131314; --panel: #1e1f20; --border: #3c3d3f; --text: #e3e3e3; --muted: #9aa0a6; --accent: #8ab4f8; } }
