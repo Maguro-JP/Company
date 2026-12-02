@@ -7,14 +7,18 @@ _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401,E402  本物の登録簿から切り離す
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from company import org, partners, runner, server  # noqa: E402
+from company import org, partners, repos, runner, server  # noqa: E402
 
 
 class OrgTest(unittest.TestCase):
@@ -83,6 +87,36 @@ class OrgTest(unittest.TestCase):
             {"name": "s", "kind": "section", "seats": ["nope"]}]}})
         self.assertEqual(bad.status_code, 400)
         self.assertIn("nope", bad.json()["detail"])
+
+
+class OrgSaveRoundTripTest(unittest.TestCase):
+    """GET で返った木（生成分と画面用の値を含む）をそのまま保存しても、生成分が手書きに焼き込まれないこと。
+
+    POST /api/org は受け取った木をそのまま org.yaml に書く。読み込みは生成分を毎回足すので、
+    生成分を含む木を保存すると次回の読み込みで二重になる（報告書 #11 の再現）。"""
+
+    def test_saving_loaded_tree_keeps_generated_out_of_manual_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            manual = Path(d) / "org.yaml"
+            gen = Path(d) / "org.generated.yaml"
+            org.save({"name": "Company", "kind": "holding", "children": [
+                {"name": "手書き部門", "kind": "division", "children": []}]}, manual)
+            repos.write_generated([{"name": "ゲームグループ", "kind": "division", "generated": True,
+                                    "children": [{"name": "TrendGame", "kind": "company", "repo": "o/TrendGame",
+                                                  "seats": [], "children": []}]}], gen)
+            with mock.patch.object(repos, "GENERATED_PATH", gen):
+                tree = org.load(manual)
+                self.assertEqual([c["name"] for c in tree["children"]].count("ゲームグループ"), 1)
+                # 画面が受け取る形（annotate 済み）を、そのまま保存する往復
+                org.save(org.annotate(tree, {}), manual)
+                again = org.load(manual)
+            names = [c["name"] for c in again["children"]]
+            self.assertEqual(names.count("ゲームグループ"), 1, "生成分が org.yaml に焼き込まれて二重になった")
+            self.assertEqual(names.count("手書き部門"), 1)
+            saved = yaml.safe_load(manual.read_text(encoding="utf-8"))
+            self.assertEqual([c["name"] for c in saved["children"]], ["手書き部門"])
+            self.assertNotIn("label", saved, "画面用の値が org.yaml に残った")
+            self.assertNotIn("total", saved, "画面用の値が org.yaml に残った")
 
 
 if __name__ == "__main__":

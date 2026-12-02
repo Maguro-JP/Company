@@ -45,8 +45,26 @@ def manual_names(path: Path = ORG_PATH) -> set[str]:
     return {str(c.get("name", "")) for c in tree.get("children") or [] if isinstance(c, dict)}
 
 
+# annotate が画面用に足す値。org.yaml に書いても読み込みでは使われず、古い写しが残るだけなので保存前に落とす
+DISPLAY_KEYS = ("label", "seat_states", "total", "alive", "planned")
+
+
+def manual_tree(tree: dict[str, Any]) -> dict[str, Any]:
+    """保存用の木。生成分（generated の節と、その下全部）と画面用の値を落とし、手書き分だけにする。
+
+    読み込みは生成分を毎回足すので、GET で返った木のような生成分を含む木をそのまま書くと、
+    次の読み込みで生成分が二重になる。落とすのは保存のときだけで、渡された木自体は変えない。"""
+    def rec(node: dict[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in node.items() if k not in DISPLAY_KEYS and k != "children"}
+        if "children" in node:
+            out["children"] = [rec(c) for c in node.get("children") or []
+                               if isinstance(c, dict) and not c.get("generated")]
+        return out
+    return rec(tree)
+
+
 def save(tree: dict[str, Any], path: Path = ORG_PATH) -> None:
-    path.write_text(yaml.safe_dump(tree, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path.write_text(yaml.safe_dump(manual_tree(tree), allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def walk(node: dict[str, Any], trail: tuple[str, ...] = ()):
