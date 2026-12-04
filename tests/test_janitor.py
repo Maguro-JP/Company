@@ -92,7 +92,8 @@ class JanitorTest(unittest.TestCase):
         try:
             (self.data / "link.tmp").symlink_to(victim_tmp)
             old = (NOW - timedelta(days=30)).timestamp()
-            os.utime(self.data / "link.tmp", (old, old), follow_symlinks=False)   # リンクそのものも古く見せる
+            if os.utime in os.supports_follow_symlinks:   # Windows はリンクそのものの時刻を変えられない（Actions の windows で落ちた）
+                os.utime(self.data / "link.tmp", (old, old), follow_symlinks=False)   # リンクそのものも古く見せる
             (self.data / "linkdir").symlink_to(self.outside / "dir", target_is_directory=True)
             (self.data / "runs").symlink_to(self.outside / "dir", target_is_directory=True)
             (self.data / "trash" / "2026-01-01").parent.mkdir()
