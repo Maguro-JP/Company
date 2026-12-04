@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Company のスマホ用の殻。PC の Company が家の中のネットワークに開く「スマホの口」を、アプリとして開くだけ。
+     画面と中身は PC が出すので、この殻はめったに変わらない（変えると署名が変わり、入れ直しになるため）。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.magurojp.company">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- allowBackup=false: PC とつないだ合言葉（cookie）を、端末の外のバックアップに出さない。
+         usesCleartextTraffic: 相手は家の中の PC（http）。つなぐ先は MainActivity が家の中の番地だけに絞る。 -->
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

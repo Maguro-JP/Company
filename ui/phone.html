@@ -18,6 +18,7 @@
   .row { display: flex; gap: 8px; margin-top: 8px; } .row > * { flex: 1; }
   label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; } label.chk input { width: auto; }
   .task { padding: 10px 0; border-top: 1px solid var(--border); } .task:first-child { border-top: 0; }
+  a { color: var(--accent); } a button { margin-top: 10px; }
   .done { opacity: .6; } #code { font-size: 28px; letter-spacing: .3em; text-align: center; }
   #msg { min-height: 1.5em; }
 </style>
@@ -45,6 +46,13 @@
   <div class="card"><div class="muted" id="sum"></div><div id="list"></div></div>
 </div>
 <div class="muted" id="msg" role="status"></div>
+<!-- ブラウザで開いたときだけ: アプリを入れると、次からは番地を打たずに PC を自動で見つける -->
+<div class="card" id="getApp" hidden>
+  <div>Android のアプリを入れると、次からは番地を打たずに PC を自動で見つけます。</div>
+  <a id="apk" href="https://github.com/Maguro-JP/Company/releases/latest/download/Company.apk"><button type="button">アプリ（Company.apk）を入れる</button></a>
+</div>
+<!-- アプリの中だけ: 殻が company: の呼び出しを受けて、PC を探し直す -->
+<div id="other" hidden style="text-align:center;margin-top:8px"><a class="muted" href="company://find">別の PC につなぐ</a></div>
 <script>
   const $ = id => document.getElementById(id);
   const say = t => { $('msg').textContent = t; };
@@ -77,6 +85,9 @@
     if (r.ok) { $('title').value = ''; $('night').checked = false; say('依頼しました'); load(); }
     else if (r.status === 401) { load(); } else { say((await r.json()).error || '依頼できませんでした'); }
   };
+  const inApp = navigator.userAgent.includes('CompanyApp');
+  $('other').hidden = !inApp;
+  $('getApp').hidden = inApp || !/Android/.test(navigator.userAgent);
   load(); setInterval(load, 20000);
 </script>
 </body>

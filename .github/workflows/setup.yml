@@ -1,4 +1,4 @@
-# Company の Setup.exe を組む。main では Release に置き、手で起こしたときは artifact に置く。
+# Company の Setup.exe とスマホ用の Company.apk を組む。main では Release に置き、手で起こしたときは artifact に置く。
 # 組むのは Linux の上（NSIS）。組んだ物は Windows のランナーに入れて、起動と画面まで見る。
 # 作業ブランチ（claude/*）の push では回さない（手元で確かめ、CI は手元に無い Windows の確認だけに使う）。
 name: setup
@@ -15,6 +15,7 @@ on:
       - "tests/**"
       - "VERSION"
       - "packaging/company/**"
+      - "android/**"
       - ".github/workflows/setup.yml"
   workflow_dispatch: {}
 permissions:
@@ -36,6 +37,52 @@ jobs:
         with:
           name: Company-Setup
           path: dist/Company-Setup.exe
+          retention-days: 7
+
+  android:
+    # スマホ用の殻（Company.apk）を組み、エミュレーターに入れて、PC の口につないで依頼を 1 件積むところまで見る
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Company.apk を組む
+        env:
+          # 決まった鍵が置かれていればそれで署名する。無ければその場の鍵（android/build.sh）
+          ANDROID_SIGN_KEY_B64: ${{ secrets.ANDROID_SIGN_KEY_B64 }}
+          ANDROID_SIGN_CERT_B64: ${{ secrets.ANDROID_SIGN_CERT_B64 }}
+        run: sh android/build.sh
+      - name: PC 側の口の部品
+        run: python -m pip install -q fastapi uvicorn PyYAML
+      - name: KVM を使えるようにする
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: エミュレーターに入れて、つないで、依頼を積む
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: python android/e2e.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-e2e
+          path: dist/android-e2e
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Company-Android
+          path: |
+            dist/Company.apk
+            dist/Company.apk.shell
+            dist/Company.apk.key
           retention-days: 7
 
   windows:
@@ -188,8 +235,8 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    # Windows で開くのを見てから公開する
-    needs: windows
+    # Windows で開くのと、スマホのアプリがつながるのを見てから公開する
+    needs: [windows, android]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -199,11 +246,33 @@ jobs:
         with:
           name: Company-Setup
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Company-Android
+          path: dist
       - name: 公開する版として置く
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(cat VERSION)"
-          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag は公開済み"; exit 0; }
-          gh release create "$tag" dist/Company-Setup.exe --target "$GITHUB_SHA" --title "Company $tag" \
-            --notes "Company-Setup.exe を実行して入れます（管理者の権限を求められます）。プログラムは Program Files、作業場は ProgramData\\Company、模型は C:\\LLM\\gguf に置かれます。初回は「設定」の「AI とモデル」からモデルを取得してください。更新は「設定」の「このアプリ」の「更新を確かめる」から。"
+          # その場の鍵で署名した APK は、版ごとに署名が違い、上書きで入らない。
+          # 殻（android/）が前の公開版と同じなら、前の APK をそのまま使って署名を変えない
+          if [ "$(cat dist/Company.apk.key)" != "stable" ]; then
+            prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+            if [ -n "$prev" ] && gh release download "$prev" -p Company.apk.shell -O prev.shell 2>/dev/null \
+              && [ "$(cat prev.shell)" = "$(cat dist/Company.apk.shell)" ] \
+              && gh release download "$prev" -p Company.apk -O prev.apk 2>/dev/null; then
+              mv prev.apk dist/Company.apk
+              echo "殻は $prev と同じなので、$prev の Company.apk をそのまま使う"
+            fi
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # 公開済みの版に APK が無ければ足す（Setup.exe は置き換えない）
+            if ! gh release view "$tag" --json assets -q '.assets[].name' | grep -qx Company.apk; then
+              gh release upload "$tag" dist/Company.apk dist/Company.apk.shell
+            fi
+            echo "$tag は公開済み"; exit 0
+          fi
+          gh release create "$tag" dist/Company-Setup.exe dist/Company.apk dist/Company.apk.shell --target "$GITHUB_SHA" --title "Company $tag" \
+            --notes "Windows: Company-Setup.exe を実行して入れます（管理者の権限を求められます）。プログラムは Program Files、作業場は ProgramData\\Company、模型は C:\\LLM\\gguf に置かれます。初回は「設定」の「AI とモデル」からモデルを取得してください。更新は「設定」の「このアプリ」の「更新を確かめる」から。
+          Android: Company.apk をスマホに入れます。PC の Company の「会社」の画面で「📱 スマホをつなぐ」を押し、同じ Wi-Fi のスマホでアプリを開くと、PC を自動で見つけます。PC の画面に出た 6 桁の数字を 1 回入れると、スマホから依頼を出せます。"

@@ -38,7 +38,14 @@ PAGE = paths.APP_ROOT / "ui" / "phone.html"
 
 _lock = threading.Lock()
 _pair: dict[str, Any] = {"code": "", "until": 0.0, "tries": 0}
-_server: dict[str, Any] = {"server": None, "thread": None, "port": 0}
+_server: dict[str, Any] = {"server": None, "thread": None, "port": 0, "since": "", "beacon": None}
+_failed = [0]  # 数字をまちがえた回数（開いてからの合計）。警備が見る
+
+# スマホのアプリが、番地を打たずに PC を見つけるための呼びかけと答え。
+# アプリは家の中のネットワークに PROBE を投げ、PC は「ここにいる」と口の番号だけを答える。
+# 答えるのは口を開いている間だけで、答えに名前や中身は入れない（いることと番号しか分からない）。
+PROBE = b"COMPANY-PHONE?"
+REPLY = "COMPANY-PHONE!"
 
 
 def _load(path: Path | None = None) -> dict[str, Any]:
@@ -74,6 +81,7 @@ def pair(code: str, name: str = "", now: float | None = None, path: Path | None 
             return None
         if not hmac.compare_digest(str(code).strip(), _pair["code"]):
             _pair["tries"] += 1
+            _failed[0] += 1
             if _pair["tries"] >= MAX_TRIES:
                 _pair.update(code="", until=0.0)  # 総当たりさせない。PC でもう一度出してもらう
             return None
@@ -162,6 +170,41 @@ async def add_task(request: Request) -> JSONResponse:
     return JSONResponse(row, status_code=400 if "error" in row else 200)
 
 
+# ---------- アプリから見つけてもらう ----------
+
+class Beacon:
+    """PROBE に REPLY を返すだけの小さな UDP の受け口。口（TCP）とは別のスレッドで動く。"""
+
+    def __init__(self, tcp_port: int, port: int = PORT) -> None:
+        self.tcp_port = tcp_port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("0.0.0.0", port))  # noqa: S104  家の中のスマホからの呼びかけを受けるため。口を開いている間だけ
+        self.sock.settimeout(1.0)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, peer = self.sock.recvfrom(64)
+            except socket.timeout:
+                continue
+            except OSError:
+                return  # 閉じられた
+            if data.strip() == PROBE:
+                try:
+                    self.sock.sendto(f"{REPLY} {self.tcp_port}".encode("utf-8"), peer)
+                except OSError:
+                    continue  # その相手には返せなかっただけ。次の呼びかけを待つ
+
+    def close(self) -> None:
+        self._stop.set()
+        self.sock.close()
+
+
 # ---------- 開く・閉じる ----------
 
 def start(port: int = PORT) -> dict[str, Any]:
@@ -179,7 +222,12 @@ def start(port: int = PORT) -> dict[str, Any]:
             server = uvicorn.Server(uvicorn.Config(app, log_level="warning", log_config=None))
             t = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
             t.start()
-            _server.update(server=server, thread=t, port=sock.getsockname()[1])
+            _server.update(server=server, thread=t, port=sock.getsockname()[1],
+                           since=time.strftime("%Y-%m-%dT%H:%M:%S"))
+            try:
+                _server["beacon"] = Beacon(_server["port"])
+            except OSError:
+                _server["beacon"] = None  # 呼びかけの口が取れないだけ。番地を打てばつながる
             break
         else:
             return {"error": f"スマホ用の口を開けません: {last}"}
@@ -190,7 +238,9 @@ def stop() -> dict[str, Any]:
     server = _server["server"]
     if server is not None:
         server.should_exit = True
-        _server.update(server=None, thread=None, port=0)
+        if _server.get("beacon") is not None:
+            _server["beacon"].close()
+        _server.update(server=None, thread=None, port=0, since="", beacon=None)
     with _lock:
         _pair.update(code="", until=0.0)
     return status()
@@ -200,4 +250,5 @@ def status(code: str | None = None) -> dict[str, Any]:
     on = _server["server"] is not None
     return {"on": on, "address": f"{lan_ip()}:{_server['port']}" if on else "",
             "code": code if code is not None else (_pair["code"] if time.time() <= _pair["until"] else ""),
-            "minutes": CODE_TTL // 60, "devices": devices()}
+            "minutes": CODE_TTL // 60, "devices": devices(),
+            "since": _server["since"], "failed": _failed[0], "findable": _server.get("beacon") is not None}

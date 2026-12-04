@@ -26,6 +26,18 @@ Windows のアプリウィンドウ（またはブラウザ）から操作する
 Setup.exe は `packaging/company/build.sh` で組み、`.github/workflows/setup.yml` が main への push のたびに
 Linux で組んで Windows のランナーに入れ、テストとウィンドウが開くことを見てから Release に置く。
 
+## スマホから依頼する（Android）
+
+[Releases](https://github.com/Maguro-JP/Company/releases) の `Company.apk` をスマホに入れる。
+PC の Company の「会社」の画面で「📱 スマホをつなぐ」を押し、同じ Wi-Fi のスマホでアプリを開くと、アプリが PC を見つける。
+PC の画面に出た 6 桁の数字を 1 回入れると、スマホから依頼（種類・優先度・夜に回す）を積めて、進み具合と結果が見える。
+アプリを入れずに、スマホのブラウザで PC の画面に出た番地を開いても同じことができる。
+
+スマホに開く口は、ボタンを押したときだけ家の中のネットワークに開く。スマホからできるのは依頼を積むことと進み具合を見ることだけで、
+設定・鍵・道具には届かない（`company/phone.py`）。アプリは PC のページを開くだけの殻で、家の中の番地にしかつながない（`android/`）。
+`android/build.sh` が Gradle を使わずに SDK の道具で組み、`setup.yml` の `android` のジョブがエミュレーターに入れて、
+つないで依頼を 1 件積むところまで見てから Release に置く（`android/e2e.py`）。
+
 ## 開発で起動する（Windows）
 
 ```
@@ -200,6 +212,7 @@ company/partners.py  同じ作者のツールとの連携。疎通、MCP の呼�
 company/org.py       会社の形（親会社 → 子会社 → 部門 → 部署 → 課）。org.yaml を読み、席と役職を検証し、画面用に数を乗せる
 docs/help/install.md 入れる・置き場・更新・前の版から・消す
 docs/knowledge/learning/user-tools.md  オーナーが作った道具の表（公開分。何か・起こし方・口・置き場）。参考にするとき・呼ぶときはここから
+android/             スマホ用の殻（Company.apk）。build.sh が組み、e2e.py がエミュレーターで確かめる
 packaging/company/   Setup.exe の組み方（build.sh、installer.nsi）。VERSION が版
 product/             プロダクト本体
 data/decisions/      review サイクルの記録

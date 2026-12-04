@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Company</string>
+    <string name="finding">PC の Company を探しています…</string>
+    <string name="not_found">PC が見つかりませんでした。PC の Company で「📱 スマホをつなぐ」を押し、スマホが同じ Wi-Fi にいることを確かめてから、もう一度探してください。見つからないときは、PC の画面に出ている番地を下に入れてください。</string>
+    <string name="unreachable">%1$s につながりません。PC の Company が開いているか、同じ Wi-Fi にいるかを確かめてください。</string>
+    <string name="not_local">つなげるのは、家の中のネットワークの番地（192.168.x.x など）だけです。</string>
+    <string name="find_again">もう一度探す</string>
+    <string name="open">つなぐ</string>
+    <string name="address_hint">192.168.1.10:8787</string>
+    <string name="address_label">PC の番地</string>
+</resources>
