@@ -112,6 +112,10 @@ async def mcp_post(request: Request) -> Response:
     if any(m.get("method") == "initialize" for m in messages):
         session = uuid.uuid4().hex
         _sessions.add(session)
+    elif session and session not in _sessions:
+        # 発行した id は検証する。DELETE で閉じたあとや、発行されていない id は通さない
+        # （id を出さない＝セッションを使わない繋ぎ方は従来どおり受ける）
+        return Response(json.dumps(_error(None, -32001, "セッションがありません。initialize からやり直してください")), status_code=404, media_type="application/json")
     if session:
         headers["mcp-session-id"] = session
 

@@ -90,6 +90,26 @@ class AasMcpClientTest(unittest.TestCase):
         self.assertEqual(self.client.delete("/mcp", headers={"mcp-session-id": "x"}).status_code, 204)
         self.assertEqual(self.client.get("/mcp").status_code, 405)
 
+    def test_closed_or_unknown_session_is_refused(self):
+        """発行したセッション id は検証する。閉じたあとや、発行されていない id では道具を呼ばせない。
+
+        以前は id を発行するだけで検証が無く、DELETE で閉じたあとも偽の id でも通っていた。
+        id を出さない（セッションを使わない）繋ぎ方は従来どおり受ける。
+        """
+        init = self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                        "clientInfo": {"name": "AdaptiveAIStudio", "version": "0.1.0"}})
+        session = init.headers.get("mcp-session-id")
+        self.assertTrue(session)
+        ok = self._rpc("tools/call", {"name": "list_roles", "arguments": {}}, session=session)
+        self.assertEqual(ok.status_code, 200)
+
+        self.assertEqual(self.client.delete("/mcp", headers={"mcp-session-id": session}).status_code, 204)
+        closed = self._rpc("tools/call", {"name": "list_roles", "arguments": {}}, session=session)
+        self.assertEqual(closed.status_code, 404)
+
+        forged = self._rpc("tools/call", {"name": "list_roles", "arguments": {}}, session="no-such-session")
+        self.assertEqual(forged.status_code, 404)
+
     def test_start_role_from_aas_runs_the_company(self):
         from tests.test_loop import FakeLLM
         llm = FakeLLM([{"text": "見ました"}])
