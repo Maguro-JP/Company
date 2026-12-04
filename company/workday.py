@@ -11,13 +11,14 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import ideas, monitor, runner, task_links, tasks
+from . import guard, ideas, janitor, monitor, runner, task_links, tasks
 
 START_HOUR = 9
 END_HOUR = 18
 REST_MINUTES = 30
 FIRST_DELAY = 600
 TASK_SYNC_MINUTES = 15  # 外のタスク管理を見に行く間隔（向こうに負担をかけない）
+PATROL_MINUTES = 60     # 警備の見回りの間隔。作業場のファイルを全部読むので、監視（5 分）ほど細かくしない
 # 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに「夜に回す」と頼まれた仕事（開発、資料の準備、調査）、
 # 監視とトラブル対応、作る仕事を受け持つ。判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
 NIGHT_ROLES = ("builder", "cto", "ops")
@@ -140,6 +141,8 @@ class Workday:
         self._thread: threading.Thread | None = None
         self._last_task_sync: datetime | None = None
         self._last_monitor: datetime | None = None
+        self._last_patrol: datetime | None = None
+        self._swept_night = ""   # 清掃を済ませた夜（1 晩に 1 回）
 
     def busy(self) -> bool:
         return any(r.status == "running" for r in runner.REGISTRY.all())
@@ -159,6 +162,7 @@ class Workday:
             for row in monitor.check_all():
                 self.log.append(f"{now:%H:%M} 監視: {row['name']} が{'落ちました' if row['status'] == 'down' else '戻りました'}（{row['detail']}）")
             self._last_monitor = now
+        self._facility(now)
         was_busy = self.busy()
         if not was_busy and self.current:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")
@@ -179,6 +183,35 @@ class Workday:
             self.log.append(f"{now:%H:%M} うまくいきませんでした: {type(exc).__name__}: {exc}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
+
+    def _facility(self, now: datetime) -> None:
+        """警備の見回り（1 時間に 1 回）と清掃（1 晩に 1 回、退社の時刻を過ぎた最初の tick）。
+
+        どちらも LLM を使わないので、社員が作業中でも動かす。失敗しても一日は止めず、log に残す。"""
+        if self._last_patrol is None or now - self._last_patrol >= timedelta(minutes=PATROL_MINUTES):
+            self._last_patrol = now
+            try:
+                found = guard.patrol(now)["findings"]
+                if found:
+                    bad = sum(1 for f in found if f["level"] == guard.CRITICAL)
+                    self.log.append(f"{now:%H:%M} 警備: 重大 {bad} 件・注意 {len(found) - bad} 件")
+            except Exception as exc:  # noqa: BLE001
+                self.log.append(f"{now:%H:%M} 警備の見回りがうまくいきませんでした: {type(exc).__name__}: {exc}")
+        if now.hour >= END_HOUR or now.hour < START_HOUR:
+            night = (now - timedelta(hours=END_HOUR)).date().isoformat()   # 夜をまたいでも同じ夜として数える
+            if self._swept_night != night:
+                self._swept_night = night
+                try:
+                    swept = janitor.sweep(now)
+                    if swept["moved"]:
+                        size = swept["bytes"]   # 小さいごみを「0.0 MB」と書かない
+                        shown = f"{size / 1_000_000:.1f} MB" if size >= 100_000 else f"{max(1, round(size / 1000))} KB"
+                        self.log.append(f"{now:%H:%M} 清掃: ごみ {swept['moved']} 件（{shown}）を片付けました")
+                    if swept.get("error"):
+                        self.log.append(f"{now:%H:%M} 清掃で片付けられない物がありました: {swept['error']}")
+                except Exception as exc:  # noqa: BLE001
+                    self.log.append(f"{now:%H:%M} 清掃がうまくいきませんでした: {type(exc).__name__}: {exc}")
+        self.log = self.log[-50:]   # 仕事が始まらない夜も、見回りの行で log を伸ばし続けない
 
     def start(self) -> None:
         if self._thread:

@@ -432,6 +432,17 @@
         </form>
         <div id="watchList"></div>
       </details>
+      <details id="facilityBox" style="margin-bottom:8px">
+        <summary class="small">🧹 清掃と警備<span id="facilitySummary"></span></summary>
+        <div style="margin:8px 0;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button class="btn" type="button" id="facilitySweep" title="会社の data の中のごみをごみ箱に移します。ごみ箱の中身は 7 日のあいだ戻せます">🧹 今すぐ掃除</button>
+          <button class="btn" type="button" id="facilityPatrol" title="鍵の置きっぱなしや、開けたままの口が無いかを見ます。見るだけで、何も書き換えません">🛡 今すぐ見回り</button>
+        </div>
+        <div class="small" id="facilityJanitor"></div>
+        <div class="small" id="facilityGuard"></div>
+        <div id="facilityList"></div>
+        <div class="small muted" style="margin-top:4px">清掃員は毎晩、警備は 1 時間ごとに自分で動きます。片付けた物は 7 日のあいだ、作業場の data/trash に残ります。</div>
+      </details>
       <details id="linksBox" style="margin-bottom:8px">
         <summary class="small">外のタスク管理をつなぐ（Todoist、GitHub Issues、MCP を持つサービス）<span id="linksSummary"></span></summary>
         <form id="linkForm" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
@@ -1257,6 +1268,44 @@
   });
   $('watchCheck').addEventListener('click', () => loadWatches({check: true}).then(loadTasks));
   loadWatches(); setInterval(() => loadWatches(), 60000);
+  const facilityAt = at => (at || '').slice(5, 16).replace('-', '/').replace('T', ' ');
+  const facilitySize = b => b >= 1e5 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+  async function loadFacility(post) {
+    let d;
+    try {
+      d = await (await fetch('/api/facility', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
+    } catch (e) { if (post) toast('清掃と警備を動かせませんでした: ' + e.message); return; }
+    const j = d.janitor, g = d.guard;
+    let jt = '清掃員: まだ掃除していません';
+    if (j && j.error && !j.moved) jt = `清掃員: 掃除できませんでした（${j.error}）`;
+    else if (j) jt = (j.moved ? `清掃員: ごみ ${j.moved} 件（${facilitySize(j.bytes)}）を片付けました` : '清掃員: 片付けるごみはありませんでした')
+      + (j.purged ? `・ごみ箱から ${j.purged} 件を消しました` : '') + (j.error ? `・片付けられない物がありました（${j.error}）` : '') + `（${facilityAt(j.at)}）`;
+    $('facilityJanitor').textContent = jt;
+    const found = (g && g.findings) || [];
+    const bad = found.filter(f => f.level === '重大').length, warn = found.length - bad;
+    const count = [bad ? `重大 ${bad} 件` : '', warn ? `注意 ${warn} 件` : ''].filter(Boolean).join('・');
+    const gt = !g ? '警備: まだ見回っていません'
+      : (found.length ? `警備: ${count}` : '警備: 危ない所は見つかりませんでした') + `（${facilityAt(g.at)}）`;
+    $('facilityGuard').textContent = gt;
+    $('facilitySummary').textContent = found.length ? `（${count}）` : '';
+    if (bad) $('facilityBox').open = true;
+    const list = $('facilityList'); list.innerHTML = '';
+    for (const f of found) {
+      const row = document.createElement('div'); row.className = 'small'; row.style.cssText = 'padding:4px 0';
+      const t = document.createElement('div'); t.style.color = 'var(--text)'; t.textContent = `${f.level === '重大' ? '🔴 重大' : '🟡 注意'}　${f.text}`;
+      const fix = document.createElement('div'); fix.className = 'muted'; fix.textContent = `直し方: ${f.fix}`;
+      row.append(t, fix); list.append(row);
+    }
+    if (post && post.sweep) toast(jt);
+    if (post && post.patrol) toast(gt);
+  }
+  async function runFacility(btn, post) {
+    btn.disabled = true;
+    try { await loadFacility(post); await loadTasks(); } finally { btn.disabled = false; }
+  }
+  $('facilitySweep').addEventListener('click', ev => runFacility(ev.currentTarget, {sweep: true}));
+  $('facilityPatrol').addEventListener('click', ev => runFacility(ev.currentTarget, {patrol: true}));
+  loadFacility(); setInterval(() => loadFacility(), 60000);
   loadLinks();
   loadTasks(); setInterval(loadTasks, 30000);
   $('ideaBtn').addEventListener('click', () => { show('company'); $('ideasMake').click(); });
