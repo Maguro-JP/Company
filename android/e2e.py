@@ -4,8 +4,8 @@ PC 側は本物のスマホの口（company.phone.start）を立てる。アプ�
 番地を打つ → 6 桁の数字でつなぐ → 依頼を 1 件積む、を画面を押して行う。
 確かめるのは PC 側に残った事実（つないだスマホが 1 台、スマホからの依頼が 1 件）で、画面の見た目ではない。
 
-エミュレーターからは、動かしている機械の 127.0.0.1 が 10.0.2.2 に見える。家の中のネットワークへの
-呼びかけ（自動で PC を見つける道）はエミュレーターの外に出ないので、ここでは番地を打つ道を通す。
+エミュレーターからは、動かしている機械が 10.0.2.2 に見える。アプリの呼びかけ（自動で PC を見つける道）が
+届けばそのまま進み、届かなければ番地を打つ道を通す。
 """
 from __future__ import annotations
 
@@ -109,12 +109,16 @@ def main() -> None:
             stop(f"入らない: {out.strip()[-300:]}")
         adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 
-        # 1. PC が見つからないので番地の欄が出る → 番地を打ってつなぐ
-        tap(wait_for("番地の欄", rid("address")))
-        type_text(f"10.0.2.2:{port}")
-        tap(wait_for("つなぐ（番地）", rid("open")))
+        # 1. アプリが PC を自分で見つければ、そのまま PC のページが開く。見つからなければ番地の欄が出るので、打ってつなぐ
+        #    （Actions のエミュレーターでは呼びかけが届き、自分で見つけた。届かない所でも通るよう、両方を受ける）
+        first = wait_for("PC のページの数字の欄か、番地の欄", lambda n: rid("code")(n) or rid("address")(n))
+        found_by_itself = rid("code")(first)
+        if not found_by_itself:
+            tap(first)
+            type_text(f"10.0.2.2:{port}")
+            tap(wait_for("つなぐ（番地）", rid("open")))
 
-        # 2. PC のページが開く → 6 桁の数字でつなぐ
+        # 2. PC のページで、6 桁の数字でつなぐ
         tap(wait_for("数字の欄（PC のページ）", rid("code")))
         type_text(code)
         tap(wait_for("つなぐ（数字）", rid("pairBtn")))
@@ -135,7 +139,7 @@ def main() -> None:
             stop("アプリが落ちた記録がある:\n" + crash[-1500:])
         tasks.remove(row["id"])
         print("OK: " + json.dumps({"paired": phone.devices()[0]["name"], "request": row["title"], "by": row["by"],
-                                   "port": port}, ensure_ascii=False))
+                                   "port": port, "found_by_itself": found_by_itself}, ensure_ascii=False))
     finally:
         phone.forget_all()
         phone.stop()
