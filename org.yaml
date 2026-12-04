@@ -34,6 +34,7 @@ children:
           - { name: "鍵検査課", kind: section, about: "差分と記録に鍵・個人情報が無いかを見る（secret-leak-check）" }
           - { name: "脆弱性課", kind: section, about: "週 1 回の見回り（vuln-watch）" }
           - { name: "通信記録課", kind: section, about: "外へ出る通信と呼んだ口の記録" }
+          - { name: "警備課", kind: section, id: guard, about: "1 時間に 1 回の見回り。作業場の鍵、git に入った鍵のファイル、暗号なしの送り先、開けたままの口を見て知らせる（company/guard.py）" }
   - name: "法務部門"
     kind: division
     staff_id: legal
@@ -45,6 +46,15 @@ children:
           - { name: "個人情報課", kind: section, about: "個人情報の扱いと公開範囲（public に出す前の検査）" }
           - { name: "著作権課", kind: section, about: "絵・音・文の出所と利用の可否" }
           - { name: "取引記録課", kind: section, about: "取引・判断の記録と監査の跡（data/decisions）" }
+  # 会社の中を保つ部署。LLM を使わない決まった処理で、毎晩動く
+  - name: "総務部門"
+    kind: division
+    about: "会社の中を片付けて保つ"
+    children:
+      - name: "総務部"
+        kind: department
+        children:
+          - { name: "清掃課", kind: section, id: janitor, about: "清掃員の席。1 晩に 1 回、data の中のごみをごみ箱に移し、7 日たったら消す（company/janitor.py）" }
   # 作る人の部署。各子会社のツールを使って、絵・動き・曲・文・声・立体を作る（ツールの席ではなく、作る人の席）
   - name: "クリエイター部門"
     kind: division
