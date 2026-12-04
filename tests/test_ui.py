@@ -36,3 +36,14 @@ class CharacterTest(unittest.TestCase):
         self.assertIn('id="stage"', html)
         for cls in ("thinking", "talking", "working", "done", "error"):
             self.assertIn(f".chara.{cls}", html)
+
+    def test_task_role_select_uses_role_keys_not_titles(self):
+        """タスク画面の担当の選択肢は、役職キー（r.role）を値にする。
+
+        list_roles() の返す辞書に name は無いのに r.name を値にしていたため、
+        日本語の肩書きが role に入って保存され、そのタスクは担当を読み込めず
+        二度と実行されなくなっていた。
+        """
+        html = UI.read_text(encoding="utf-8")
+        self.assertNotIn("r.name", html)
+        self.assertIn("r.role === t.role", html)

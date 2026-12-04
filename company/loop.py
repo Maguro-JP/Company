@@ -28,6 +28,39 @@ class LoopResult:
     stopped_reason: str = "done"  # done | max_turns | budget | stopped | error
 
 
+def _history_text(item: Any) -> str:
+    """履歴の 1 件から、人が読める文を取り出す。文脈溢れの復旧で「ここまでに分かったこと」を作るのに使う。
+
+    プロバイダごとに履歴の形が違う。OpenAI 互換は {"role": "user", "content": 文字列}、
+    Gemini は {"role": "user", "parts": [{"text": ...} / {"functionResponse": ...}]} で、
+    content キーが無い。content だけを見ると Gemini では道具の結果まで全部落ちて、
+    復旧の抜粋が常に空になっていた。自分の道具の呼び出し（assistant の項目）は渡さない。
+    """
+    if not isinstance(item, dict) or item.get("role") != "user":
+        return ""
+    content = item.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):  # Anthropic の tool_result をまとめた user メッセージ
+        return "\n".join(str(b.get("content", "")) for b in content
+                         if isinstance(b, dict) and b.get("type") == "tool_result")
+    parts = item.get("parts")
+    if isinstance(parts, list):  # Gemini
+        texts: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            if isinstance(part.get("text"), str):
+                texts.append(part["text"])
+            response = part.get("functionResponse")
+            if isinstance(response, dict):
+                result = (response.get("response") or {}).get("result")
+                if isinstance(result, str):
+                    texts.append(result)
+        return "\n".join(texts)
+    return ""
+
+
 def _args_preview(args: dict[str, Any], limit: int = 200) -> str:
     try:
         text = json.dumps(args, ensure_ascii=False)
@@ -85,7 +118,7 @@ def run_loop(
                 # （3B の実走で、答えに read_file の JSON が混ざった）。先に読んだ物から順に、同じ結果は 1 回だけ
                 seen: list[str] = []
                 for h in history[1:]:
-                    c = str(h.get("content", "")) if isinstance(h, dict) and h.get("role") == "user" else ""
+                    c = _history_text(h)
                     if c and c[:1200] not in seen:
                         seen.append(c[:1200])
                 notes = "\n---\n".join(seen)[:4000]
@@ -134,6 +167,10 @@ def run_loop(
                 '<tool_call>{"name": "道具の名前", "arguments": {...}}</tool_call> の形で、閉じタグまで書いてください。'
                 f"使える道具は {names} だけです。道具を使わずに答えるなら、<tool_call> を書かずに本文だけを書いてください。"))
             continue
+
+        # 形の読めるターンが来たら数え直しにする。「2 回続いたら止める」が仕様で、
+        # 成功したターンを挟んでも累積のまま数えると、別々の失敗で止まってしまう
+        malformed = 0
 
         if result.text:
             final_text = result.text

@@ -215,6 +215,8 @@ def rate(idea_id: str, score: int, path: Path | None = None) -> dict[str, Any]:
                 row["returned"] = True
             except Exception:  # noqa: BLE001
                 row["returned"] = False
+            # returned は上の _save より後に決まる。保存し直さないとファイルに残らなかった
+            _save(rows, path)
     return row
 
 

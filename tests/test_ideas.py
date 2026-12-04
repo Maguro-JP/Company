@@ -51,6 +51,20 @@ class IdeasTest(unittest.TestCase):
         self.assertEqual(rated["score"], 1)
         self.assertIn(("ideaman_rate_idea", {"idea_id": 42, "score": 1}), calls)
 
+    def test_rating_returned_flag_is_saved_to_the_file(self):
+        """評価を IDEAMAN に返した印（returned）が、保存の後に書かれていてファイルに残らなかった。"""
+        def fake_call(partner, name, args):
+            if name == "ideaman_receive_idea":
+                return {"content": [{"type": "text", "text": json.dumps({"id": 7, "text": "並びを逆にする。"}, ensure_ascii=False)}]}
+            return {"content": [{"type": "text", "text": "ok"}]}
+
+        partner = {"id": "ideaman", "mcp": {"command": ["python"], "cwd": "/x"}}
+        with mock.patch.object(ideas, "_ideaman", return_value=partner), mock.patch("company.partners.call_tool", side_effect=fake_call):
+            first = ideas.generate(1, path=self.path, seed=1)["made"][0]
+            ideas.rate(first["id"], 1, path=self.path)
+        saved = next(r for r in ideas._load(self.path) if r["id"] == first["id"])
+        self.assertTrue(saved.get("returned"))
+
     def test_adopt_turns_idea_into_an_instruction(self):
         with mock.patch.object(ideas, "from_ideaman", return_value=[]):
             r = ideas.generate(3, path=self.path, seed=2)

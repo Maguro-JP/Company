@@ -1133,7 +1133,7 @@
     let d;
     try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
     const sel = $('taskRole');
-    if (sel.options.length <= 1) for (const r of d.roles) sel.add(new Option(r.title || r.name, r.name));
+    if (sel.options.length <= 1) for (const r of d.roles) sel.add(new Option(r.title || r.role, r.role));
     const ks = $('taskKind');
     if (!ks.options.length) for (const k of Object.keys(d.kinds)) ks.add(new Option(k, k, k === '開発', k === '開発'));
     const list = $('tasksList'); list.innerHTML = '';
@@ -1150,7 +1150,7 @@
       const txt = document.createElement('div'); txt.style.flex = '1';
       txt.innerHTML = `<div style="${done ? 'text-decoration:line-through;opacity:.6' : ''}"></div><div class="small muted"></div>`;
       txt.firstChild.textContent = t.title;
-      txt.lastChild.textContent = `${t.night ? '🌙 ' : ''}${t.kind ? t.kind + '・' : ''}${d.labels[t.status]}・${(d.roles.find(r => r.name === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
+      txt.lastChild.textContent = `${t.night ? '🌙 ' : ''}${t.kind ? t.kind + '・' : ''}${d.labels[t.status]}・${(d.roles.find(r => r.role === t.role) || {}).title || t.role}・${PRI[t.priority]}` + (t.result ? `・${t.result.slice(0, 80)}` : '');
       const del = document.createElement('button'); del.className = 'btn sm'; del.textContent = '消す';
       del.onclick = () => taskPost(t.id, {remove: true});
       row.append(box, txt, del); list.append(row);

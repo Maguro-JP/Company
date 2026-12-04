@@ -17,6 +17,7 @@ START_HOUR = 9
 END_HOUR = 18
 REST_MINUTES = 30
 FIRST_DELAY = 600
+TASK_SYNC_MINUTES = 15  # 外のタスク管理を見に行く間隔（向こうに負担をかけない）
 # 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに「夜に回す」と頼まれた仕事（開発、資料の準備、調査）、
 # 監視とトラブル対応、作る仕事を受け持つ。判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
 NIGHT_ROLES = ("builder", "cto", "ops")
@@ -137,6 +138,8 @@ class Workday:
         self.current: str | None = None
         self.log: list[str] = []
         self._thread: threading.Thread | None = None
+        self._last_task_sync: datetime | None = None
+        self._last_monitor: datetime | None = None
 
     def busy(self) -> bool:
         return any(r.status == "running" for r in runner.REGISTRY.all())
@@ -147,11 +150,15 @@ class Workday:
             return
         now = self.clock()
         tasks.sync({r.id: r for r in runner.REGISTRY.all()})
-        if now.minute % 15 == 0:  # 外のタスク管理は 15 分おきに見に行く（向こうに負担をかけない）
+        # 間隔の判定は「前回からどれだけ経ったか」で見る。分の剰りで見ると、tick 本体に時間がかかって
+        # 開始時刻がずれ、その分に tick が来なかった回の分が丸ごと飛ぶ
+        if self._last_task_sync is None or now - self._last_task_sync >= timedelta(minutes=TASK_SYNC_MINUTES):
             task_links.sync_all()
-        if now.minute % monitor.INTERVAL_MIN == 0:
+            self._last_task_sync = now
+        if self._last_monitor is None or now - self._last_monitor >= timedelta(minutes=monitor.INTERVAL_MIN):
             for row in monitor.check_all():
                 self.log.append(f"{now:%H:%M} 監視: {row['name']} が{'落ちました' if row['status'] == 'down' else '戻りました'}（{row['detail']}）")
+            self._last_monitor = now
         was_busy = self.busy()
         if not was_busy and self.current:
             self.log.append(f"{now:%H:%M} 終えました: {self.current}")
@@ -176,6 +183,9 @@ class Workday:
     def start(self) -> None:
         if self._thread:
             return
+        # 再起動前に「作業中」だったタスクは、実行の記録がメモリから消えていて二度と進まない。
+        # 固まったままにせず、理由を残して未着手に戻す
+        tasks.recover_orphans({r.id: r for r in runner.REGISTRY.all()})
 
         def loop() -> None:
             time.sleep(FIRST_DELAY)

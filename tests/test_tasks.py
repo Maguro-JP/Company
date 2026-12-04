@@ -39,6 +39,10 @@ class TasksTest(unittest.TestCase):
         row = tasks.listing()[0]
         self.assertEqual((row["status"], row["result"]), ("done", "調べました"))
 
+    def test_mcp_server_info_version_matches_the_version_file(self):
+        version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(mcp_http.SERVER_INFO["version"], version)
+
     def test_mcp_tools(self):
         names = [f["name"] for f in controls.FUNCTIONS]
         for n in ("task_list", "task_add", "task_update", "task_remove"):

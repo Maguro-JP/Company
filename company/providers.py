@@ -235,12 +235,14 @@ class OpenAICompatibleProvider:
 class AnthropicProvider:
     name = "anthropic"
 
-    def __init__(self, model: str, max_tokens: int = 16000):
+    def __init__(self, model: str, max_tokens: int = 16000, api_key: str = ""):
         try:
             from anthropic import Anthropic  # noqa: PLC0415
         except ImportError as exc:  # pragma: no cover
             raise ProviderError("anthropic パッケージが必要です: pip install anthropic") from exc
-        self.client = Anthropic()
+        # 画面で入れた鍵を渡す。空なら SDK が環境変数（ANTHROPIC_API_KEY）を見る。
+        # 以前は引数が無く、画面で鍵を入れても環境変数しか効かなかった
+        self.client = Anthropic(api_key=api_key) if api_key else Anthropic()
         self.model = model
         self.max_tokens = max_tokens
 
@@ -271,6 +273,7 @@ class AnthropicProvider:
             "max_tokens": self.max_tokens,
             "system": system,
             "messages": history,
+            "temperature": temperature,
         }
         if tools:
             kwargs["tools"] = [
@@ -373,7 +376,7 @@ def make_provider(settings: dict[str, Any]) -> Provider:
             n_gpu_layers=int(settings.get("gpu_layers", -1)),
         )
     if kind == "anthropic":
-        return AnthropicProvider(model=model)
+        return AnthropicProvider(model=model, api_key=settings.get("api_key") or "")
     if kind == "gemini":
         from .gemini import GeminiProvider  # noqa: PLC0415
 

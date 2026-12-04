@@ -15,10 +15,20 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
-from . import controls, partners
+from . import controls, partners, paths
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "company", "version": "0.1.0"}
+
+
+def _version() -> str:
+    """版は VERSION ファイルが正本（updater.current と同じ読み方）。直書きすると版上げでずれる。"""
+    try:
+        return (paths.APP_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0"
+
+
+SERVER_INFO = {"name": "company", "version": _version()}
 
 router = APIRouter()
 _sessions: set[str] = set()
@@ -102,6 +112,10 @@ async def mcp_post(request: Request) -> Response:
     if any(m.get("method") == "initialize" for m in messages):
         session = uuid.uuid4().hex
         _sessions.add(session)
+    elif session and session not in _sessions:
+        # 発行した id は検証する。DELETE で閉じたあとや、発行されていない id は通さない
+        # （id を出さない＝セッションを使わない繋ぎ方は従来どおり受ける）
+        return Response(json.dumps(_error(None, -32001, "セッションがありません。initialize からやり直してください")), status_code=404, media_type="application/json")
     if session:
         headers["mcp-session-id"] = session
 

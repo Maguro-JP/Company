@@ -72,7 +72,9 @@ def listing(status: str | None = None, role: str | None = None, path: Path | Non
 
 def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, Any]:
     allowed = {"title", "note", "role", "status", "priority", "run_id", "result", "source", "ext_id", "kind", "night"}
-    if "status" in fields and fields["status"] not in STATUSES:
+    # None は「未指定」。下の反映でも None は飛ばすので、検証も None を弾かない
+    # （部分更新で status を渡さない呼び出しが、必ずエラーになっていた）
+    if fields.get("status") is not None and fields["status"] not in STATUSES:
         return {"error": f"状態は {', '.join(STATUSES)} のどれかです"}
     with _LOCK:
         rows = _load(path)
@@ -135,6 +137,33 @@ def instruction_for(row: dict[str, Any]) -> str:
     return f"タスク「{row['title']}」をやってください。" + (f"\n補足: {row['note']}" if row.get("note") else "") + \
         (f"\n{GUIDE[row['kind']]}" if row.get("kind") in GUIDE else "") + \
         "\n終えたら、何をしたかと結果を 3 行以内で書いてください。"
+
+
+def recover_orphans(runs: dict[str, Any], path: Path | None = None) -> int:
+    """実行の記録に無い run_id のまま「作業中」になっているタスクを、未着手に戻す。戻した件数を返す。
+
+    実行の記録（runner.REGISTRY）はメモリ上だけにある。アプリを再起動すると空になるのに、
+    帳簿には doing と古い run_id が残り、sync は記録に無い run を素通りするので、
+    そのタスクは完了にも失敗にも再実行にもならず固まっていた。起動時に 1 回だけ呼ぶ。
+    理由は result に残す（画面でオーナーが見て分かるように）。
+    """
+    changed = 0
+    with _LOCK:
+        rows = _load(path)
+        for row in rows:
+            if row.get("status") != "doing":
+                continue
+            run_id = row.get("run_id") or ""
+            if not run_id or run_id in runs:
+                continue
+            row["status"] = "todo"
+            row["run_id"] = None
+            row["result"] = "アプリの再起動で実行の記録が無くなったため、未着手に戻しました"
+            row["updated"] = _now()
+            changed += 1
+        if changed:
+            _save(rows, path)
+    return changed
 
 
 def sync(runs: dict[str, Any], path: Path | None = None) -> int:
