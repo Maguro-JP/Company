@@ -59,6 +59,23 @@ class PhoneTest(unittest.TestCase):
         phone.forget_all()
         self.assertFalse(phone.allowed(token))
 
+    def test_app_finds_the_pc_by_calling_out(self):
+        """アプリが投げる呼びかけに、口の番号だけを答える。ほかの呼びかけには答えない。"""
+        import socket
+        beacon = phone.Beacon(tcp_port=8791, port=0)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(3)
+                s.sendto(b"HELLO?", ("127.0.0.1", beacon.port))
+                s.sendto(phone.PROBE, ("127.0.0.1", beacon.port))
+                data, _ = s.recvfrom(64)
+                self.assertEqual(data.decode("utf-8"), "COMPANY-PHONE! 8791")
+                s.settimeout(0.3)
+                with self.assertRaises(socket.timeout):
+                    s.recvfrom(64)  # HELLO? への答えは来ていない
+        finally:
+            beacon.close()
+
     def test_phone_app_exposes_only_request_routes(self):
         paths = sorted(r.path for r in phone.app.routes)
         self.assertEqual(paths, ["/", "/pair", "/state", "/tasks"])

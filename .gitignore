@@ -17,3 +17,6 @@ data/tasks.json
 data/task_links.json
 data/watches.json
 data/phone.json
+data/trash/
+data/janitor.json
+data/guard.json

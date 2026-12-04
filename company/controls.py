@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import monitor, runner, task_links, tasks
+from . import guard, janitor, monitor, runner, task_links, tasks
 from .config import ROOT, load_config
 
 TASK_FUNCTIONS: list[dict[str, Any]] = [
@@ -66,6 +66,16 @@ TASK_FUNCTIONS: list[dict[str, Any]] = [
         "name": "watch_remove",
         "description": "監視を外す。",
         "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    },
+    {
+        "name": "janitor_sweep",
+        "description": "清掃員を今すぐ動かす。会社の data の中のごみ（古い書きかけ、古い実行の記録、終わって 14 日たったタスク、切れたダウンロードの残り）をごみ箱に移し、片付けた件数を返す。ごみ箱は 7 日で空になる。",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "guard_patrol",
+        "description": "警備を今すぐ見回らせる。作業場の鍵らしい文字列、git に入った鍵のファイル、暗号なしの送り先、開けたままのスマホの口を見て、見つけた物を返す（直しはしない。鍵そのものは返さない）。",
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "task_remove",
@@ -180,6 +190,10 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return monitor.add(args["target"], args.get("name", ""))
         if name == "watch_remove":
             return monitor.remove(args["id"])
+        if name == "janitor_sweep":
+            return janitor.sweep()
+        if name == "guard_patrol":
+            return guard.patrol()
         if name == "task_remove":
             return tasks.remove(args["id"])
         if name == "read_file":

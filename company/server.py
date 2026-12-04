@@ -183,6 +183,27 @@ def post_watch(body: dict[str, Any]) -> dict[str, Any]:
     return monitor.add(body.get("target", ""), body.get("name", ""))
 
 
+def _facility() -> dict[str, Any]:
+    from . import guard, janitor  # noqa: PLC0415
+    return {"janitor": janitor.last(), "guard": guard.last()}
+
+
+@app.get("/api/facility")
+def get_facility() -> dict[str, Any]:
+    """清掃員と警備の、最後の結果。まだ動いていない方は null。"""
+    return _facility()
+
+
+@app.post("/api/facility")
+def post_facility(body: dict[str, Any]) -> dict[str, Any]:
+    from . import guard, janitor  # noqa: PLC0415
+    if body.get("sweep"):
+        janitor.sweep()
+    if body.get("patrol"):
+        guard.patrol()
+    return _facility()
+
+
 @app.get("/api/task-links")
 def get_task_links() -> dict[str, Any]:
     from . import task_links  # noqa: PLC0415

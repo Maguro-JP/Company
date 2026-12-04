@@ -84,6 +84,7 @@ class CadenceTest(unittest.TestCase):
         with mock.patch.object(workday.task_links, "sync_all", lambda: syncs.append(now[0])), \
              mock.patch.object(workday.monitor, "check_all", lambda: checks.append(now[0]) or []), \
              mock.patch.object(workday.tasks, "sync", lambda reg: None), \
+             mock.patch.object(workday.guard, "patrol", lambda now: {"findings": []}), \
              mock.patch.object(workday, "_adopted", lambda: []), \
              mock.patch.object(workday, "next_job", lambda *a, **k: None):
             for i in range(29):
