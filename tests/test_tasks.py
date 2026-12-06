@@ -30,6 +30,23 @@ class TasksTest(unittest.TestCase):
         tasks.remove(a["id"])
         self.assertEqual(len(tasks.listing()), 1)
 
+    def test_add_preserves_unreadable_ledger(self):
+        for raw in (b'[{"id":"saved"},', b'{"id":"saved"}', b'\xff'):
+            with self.subTest(raw=raw):
+                self.path.write_bytes(raw)
+                result = tasks.add("新しい仕事")
+                self.assertIn("error", result)
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_can_add_after_ledger_is_restored(self):
+        first = tasks.add("先の仕事")
+        saved = self.path.read_bytes()
+        self.path.write_bytes(saved[:-4])
+        self.assertIn("error", tasks.add("失敗する仕事"))
+        self.path.write_bytes(saved)
+        second = tasks.add("後の仕事")
+        self.assertEqual({r["id"] for r in tasks.listing()}, {first["id"], second["id"]})
+
     def test_sync_marks_finished_runs(self):
         t = tasks.add("調べる")
         tasks.update(t["id"], status="doing", run_id="r1")

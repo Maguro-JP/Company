@@ -76,6 +76,16 @@ class TaskLinksTest(unittest.TestCase):
         task_links.remove(link["id"])
         self.assertEqual(json.loads((self.dir / "partners.json").read_text(encoding="utf-8")), [])
 
+    def test_sync_leaves_a_damaged_ledger_untouched(self):
+        task_links.add("todoist", token="tok")
+        damaged = b'[{"id":"saved"},'
+        tasks.TASKS_PATH.write_bytes(damaged)
+        http = FakeHttp({})
+        out = task_links.sync_all(http)
+        self.assertIn("帳簿", out[0]["error"])
+        self.assertEqual(tasks.TASKS_PATH.read_bytes(), damaged)
+        self.assertEqual(http.calls, [])
+
     def test_sync_all_records_failure_without_raising(self):
         task_links.add("todoist", token="bad")
 
