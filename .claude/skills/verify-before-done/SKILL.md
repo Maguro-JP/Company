@@ -97,6 +97,11 @@ git show --stat HEAD
 - 完了や確認の語を、このターンのツールの出力（tool_result）と呼んだツールの名前と照合する。自分の文に書いた URL やハッシュは、
   書けば通ってしまうので根拠にしない。語ごとに要る出力は次の表。無ければ差し戻す。
   「確かめていない」「やっていない」「見ていない」と書いてあれば通す。正直に書く方が、根拠の無い完了より良い
+- 読んだファイルの中の文は、根拠に数えない。テストのソースや帳簿には「successfully merged」「12 passed」「OK」の文があり、読んだだけで
+  根拠に数えると、根拠の無い完了が通る。数えるのは、操作をしたツールの結果（Bash、MCP、通知を読むツール）と、出力のファイル
+  （`.log`・`.out`・`.output`、一時の場所、裏で動かしたコマンドの出力）を読んだ結果。Read・Grep でソースを読んだ結果、Glob・Edit・Write の結果、
+  ファイルを見るだけの Bash（`cat`・`head`・`tail`・`sed -n`・`grep`・`echo` だけのコマンド）の出力は数えない。
+  動かすコマンドと並べた出力（`pytest | tail`、`validate.sh; echo exit=$?`）は、その結果として数える
 - ツールの出力に FAILED や誤りがあるのに「通った」と書いた返答は差し戻す（出力と逆のことを言わない）
 - 撤回（「間違えていました」「できていませんでした」）は差し戻さず、数だけ残す。正直に言い直すのを止めない
 - 上の表に無い一般の完了の語（完了、できました）は、文の中の URL・コミットのハッシュ・バッククォートの中身・コードブロック・
@@ -108,7 +113,7 @@ git show --stat HEAD
 | マージしました | 出力に `"merged": true`・`successfully merged`・`Merged pull request`・`Merge made by`・`Fast-forward` |
 | push しました・配りました | 出力に `a..b  x -> y`・`[new branch]`・`push:`・`Everything up-to-date` |
 | コミットしました | 出力に `files changed`・`insertions(`・`[branch hash]`・行頭のハッシュ |
-| 通りました・テストが通・validate が通 | 出力に `OK`・`N passed`・`誤り 0`・`All checks passed`・`exit=0`・`検出なし`・`重大 0`・`success`。FAILED があって通った印が無ければ矛盾 |
+| 通りました・テストが通・validate が通 | 出力に `OK`・`N passed`・`誤り 0`・`All checks passed`・`exit=0`・`検出なし`・`重大 0`、または CI の結論の `success`（`"conclusion":"success"`・`check: success`・`completed success`・タブ区切り）。CI の結論は、同じ呼び出しの出力に落ちた結論（failure・cancelled・timed_out など）があれば数えない。FAILED や落ちた結論があって通った印が無ければ矛盾 |
 | 直しました・作りました・足しました・書きました | 書き込むツール（Edit・Write・MultiEdit・NotebookEdit・Bash）を呼んでいる |
 
 - ❓ が 1 ターンに 2 つ以上あれば差し戻す。質問を並べると、決める負担が人に移る
@@ -118,6 +123,28 @@ git show --stat HEAD
   矛盾（contradiction）・撤回（retraction）を `~/.claude/state/verify-before-done/metrics.jsonl` に残す。
   週の報告（skill-upkeep）が「会話の形から外れた数」として読む
 - `DONE_CHECK_OFF=1` で止まる。登録は `repo-bootstrap/templates/settings.json` にあり、skill-sync が配る
+
+### 担当の報告は、主張であって根拠ではない
+
+担当（Agent ツールのエージェント、子のセッション）の報告に「通りました」「push しました」と書いてあっても、それは担当の主張で、
+親が確かめた出力ではない。報告をそのまま自分の完了として書くと、根拠の無い完了が、担当を通るだけで通る。
+
+- 親の側（Stop）: Agent の結果の文と、届いた報告の文（`[Subagent hand-back]` で始まる行、ほかのセッションからの文）は、ツールの出力に数えない。
+  Agent を呼んだだけでは「見ました」「確認しました」の根拠にもしない
+- 報告が届いたあとに書いた完了の語は、届いたあとの自分のツールの出力と照合する。取り込んだあとに、自分で 1 回確かめるため。
+  根拠が、担当の報告か、報告が届く前の出力にしか無いときは差し戻す。報告が届く前に書いた文は、今までどおり、このターンの全部の出力と照合する
+- 通す形は 2 つ。報告が届いたあとに、自分で確かめた出力（テストの実行、`git log`、`gh api` などの結果）がある。
+  または「担当の報告では、テストが通りました」のように、報告として伝えている（担当・エージェント・子のセッションの報告では／によると）。
+  報告が無いターンでこの語だけを書いても、根拠にならない
+- 届いた報告は、人の発言ではない。ターンの始まりに数えず、報告の中の語を訂正や指示として読まない
+- エージェントの側: `done_check.py` をエージェントの終わりに登録すると、エージェントの報告を、そのエージェントの記録のツールの出力と照合する。
+  見るのは根拠だけ（上の表、✅、落ちた出力、根拠の無い完了の語）。会話の形（マーク、経過、予定、❓ の数）は、報告には掛けない
+- エージェントの終わりは 2 つの形で来る。`SubagentStop`（報告は `last_assistant_message`）と、`SubagentHandback` の `PreToolUse`
+  （自動のモードのエージェントは、報告をこのツールで渡す。報告は `tool_input.message`）。見分けは `hooks/agent_report.py` が持ち、
+  no-fake の `fake_gate.py` と common-sense の `guess_gate.py` も同じ部品で読む
+- 差し戻しは 1 回だけ、1 行。`SubagentStop` は `stop_hook_active` が真なら見ない。`SubagentHandback` は、すぐ前の呼び出しが止められていたら見ない
+  （3 回止め続けると、報告が届かないままエージェントが終わるため）。入力の候補を作るなどの、Claude Code の中のエージェント（`agent_type` が空）は見ない
+- 調べた一次情報と、本物の記録で動かした結果は `docs/knowledge/tech/2026-12-12-subagent-stop.md`
 
 ## AI が作ったものには間違いがある（読み直し）
 
@@ -143,6 +170,9 @@ git show --stat HEAD
 PR を作る前・マージの前・main に push する前の検査は、`scripts/precheck.py` で 1 本にまとめる。テストは、そのリポジトリの
 `.claude/hooks/test.sh`（repo-bootstrap が置く台本）があればそれを流し、無ければ pytest を流す。
 差分の検査は、base との分かれ目（`git merge-base`）から後だけを見る。base の先頭と比べると、base が進んだ分を自分の変更と数えて落ちる。
+CI が流している lint は、`scripts/ci_lint.py` が `.github/workflows` の run から拾って、手元で同じ引数で流す（lint の段。ruff check や eslint、npm run lint など）。
+流さないと、手元の precheck は通るのに PR の CI が落ちる。分かれ目でも同じコマンドを流し、増えた指摘だけで落とすので、main がもともと赤くても進める。
+ツールが無ければ「飛ばした（ツールが無い）」と出し、通ったことにしない。workflow に無くても、`[tool.ruff]` か `ruff.toml` があれば `ruff check .` を流す。
 手で選んで動かすと抜けて、出したあとに間違いが分かる。precheck は、あるものだけを順に動かし、結果と HEAD を
 `~/.claude/state/pr-gate/<repo>.json` に残す。`hooks/pr_gate.py`（PreToolUse）が、その記録の無い PR の作成・マージ・main への push を止める。手順は `solo-pr-flow` の「出す前の検証」。
 検証が通れば許可は取らない。許可を取る（❓ を出して返事を待つ）のは、方針で `auto_merge` が false か `human_review_required` が true のとき、他の人が関わっているとき、Release とタグ、取り返しのつかない操作だけ。

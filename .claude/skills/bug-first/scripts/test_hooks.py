@@ -111,6 +111,7 @@ class Prompt(Base):
         self.assertEqual(out, bug_prompt.LINE)
         self.assertEqual(len(out.splitlines()), 1)
         self.assertIn("bug-first", out)
+        self.assertIn("帳簿と Issue に残し", out)  # 帳簿だけで終えない
 
     def test_plain_request_is_silent(self):
         self.assertEqual(self.ask("README の表を直して"), "")
@@ -161,6 +162,17 @@ class Start(Base):
     def test_fixed_and_light_are_silent(self):
         self.ledger(("保存のあとに起動しない", "致命的", "修正済み"), ("文言が古い", "軽い", "未修正"), ("誤報", "致命的", "対象外"))
         self.assertEqual(self.start(), "")
+
+    @unittest.skipUnless((SKILL.parent / "bug-squad" / "scripts" / "squad.py").is_file(), "bug-squad が無い")
+    def test_stalled_owners_are_counted(self):
+        """担当の名前を書いたまま期限を過ぎた節の数が、セッションの始めの 1 行に出る。着けたばかりの担当は数えない。"""
+        self.ledger(("検索が効かない", "重い", "未修正"), ("並びが逆", "重い", "未修正"))
+        bugs.set_fields(self.root, "B-001", {"担当": "Agent sonnet（2026-01-01 10:00）"})
+        bugs.set_fields(self.root, "B-002", {"担当": f"Agent sonnet（{bugs.now()}）"})
+        out = self.start()
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("担当が止まっている物が 1 件（B-001）", out)
+        self.assertLess(len(out), 200)
 
 
 # ---- bug_gate.py -------------------------------------------------------------
@@ -300,6 +312,16 @@ class Crash(unittest.TestCase):
             ("node big.js", "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n", "FATAL"),
             ("tail -50 /tmp/app.log", "[12:00:01] FATAL: could not open the settings file\n", "FATAL"),
             ("tail -50 /tmp/run.log", "starting\n" + TRACEBACK, "Traceback"),
+            ("cat input.dat | ./app", "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('awk \'BEGIN{system("./app")}\' Makefile', "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('awk \'BEGIN{"./app" | getline x; print x}\' Makefile', "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('awk \'BEGIN{print 1 | "./app"}\' Makefile', "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ("sed -n '1e ./app' Makefile", "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ("sed 's/a/b/e' Makefile", "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ("sed -n 'w out.txt' Makefile", "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('cat $(./app)', "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('cat `./app`', "Segmentation fault (core dumped)\n", "Segmentation fault"),
+            ('cat Makefile\n./app', "Segmentation fault (core dumped)\n", "Segmentation fault"),
         ]
         for cmd, text, want in cases:
             hit = crash_nudge.crash(cmd, text)
@@ -321,6 +343,11 @@ class Crash(unittest.TestCase):
             ("cat scripts/test_hooks.py", TRACEBACK),
             ("sed -n 1,80p docs/notes.md", TRACEBACK),
             ("git diff HEAD~1", TRACEBACK),
+            # ソースの行を出しただけ。正規表現の中の「|」と、拡張子が py 以外のファイルでも、クラッシュの出力ではない
+            ("sed -n '/Segmentation fault|SIGSEGV/p' hooks/crash_nudge.py", '    ("Segmentation fault", re.compile(r"Segmentation fault|\\bSIGSEGV\\b")),\n'),
+            ("sed -n 42p Makefile", '    ("Segmentation fault", re.compile(r"Segmentation fault|\\bSIGSEGV\\b")),\n'),
+            ("cd tools && cat Dockerfile | head -5", '    ("Segmentation fault", re.compile(r"Segmentation fault|\\bSIGSEGV\\b")),\n'),
+            ("sed -n 42p notes.txt", '    ("Segmentation fault", re.compile(r"Segmentation fault|\\bSIGSEGV\\b")),\n'),
             ("python3 -c 'print(x)'", own),
             ("pip install nothing", installed),
             ("python3 app/main.py", TRACEBACK.replace("ValueError: invalid literal for int() with base 10: 'x'", "KeyboardInterrupt")),
@@ -363,7 +390,7 @@ class Nudge(Base):
     def test_crash_is_told_once(self):
         out = self.post(stderr=TRACEBACK)
         self.assertIn("クラッシュの出力（Traceback: ValueError: invalid literal", out)
-        self.assertIn("帳簿に書き、先に直す", out)
+        self.assertIn("帳簿と Issue に残し、先に直す", out)
         self.assertEqual(self.post(stderr=TRACEBACK, tid="t2"), "")  # 同じ出力には 1 回だけ
         self.assertTrue(self.post(stderr=TRACEBACK, sid="s2"))        # 別のセッションでは、もう一度
 

@@ -33,6 +33,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODELS_MD = HERE.parent / "references" / "models.md"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_DEFAULT = {"難しい": "low", "普通": "low", "易しい": "low"}  # 表に欄が無いときの値。サブは標準（medium）以下で、できるだけ最低
 LEVELS = ("易しい", "普通", "難しい")
 SAME = "親と同じ"
 DEFAULT_MAX = 3        # 束の上限（私の推測。レート制限は全部のセッションで共有する）
@@ -42,6 +44,8 @@ DEFAULT_STALL_MIN = 10  # この分数、費用もトークンも動いていな
 # 子のプロンプトに必ず入れる決まり。親が子のセッションを立てて分かったことから来ている（test_fanout.py が全部入っているかを見る）
 RULES_PUSH = (
     "親のブランチ {branch} にそのまま積む。自分のブランチは作らない（リモートのブランチは消せないので、残る物を増やさない）",
+    "ローカルのブランチを作り直さない（`git checkout -B` と `git switch -C` を使わない）。立てたときのブランチのまま、`git fetch origin {branch} && git rebase FETCH_HEAD` で親の先頭に合わせる。"
+    "同じ名前のブランチを 2 つの worktree で使うと、1 本のコミットでほかの worktree の HEAD が動き、ほかの担当の直しを巻き戻す変更がステージ済みで見える",
     "区切りごとに小さくコミットし、`git pull --rebase origin {branch}` のあと `git push origin HEAD:{branch}` で push する。親とほかの子も同じブランチに push するので、push の前に必ず rebase する",
     "ターンを終える前に、必ずコミットして push する。作りかけを手元だけに残さない",
     "Agent（fork、subagent）は使わない。裏に出すのは長いコマンドだけにし、通知が来たら続ける",
@@ -51,6 +55,7 @@ RULES_PUSH = (
 RULES_DONT = (
     "PR を作らない", "main に push しない", "マージしない", "ほかのリポジトリを clone しない",
     "セッションやルーティンを作らない・消さない・変えない",
+    "共有の一時の置き場の直下にファイルを置かない（自分の題かバグの番号のディレクトリを作り、その中にだけ書く。ほかの担当の同じ名前のファイルを上書きしないため）",
     "ユーザーに質問しない（❓ を出さない。決められないことは「私の推測」と書いて進め、報告に書く）",
 )
 REPORT = ("最後に 1 つの返答で「★ FB {title}: {branch}（<HEAD 7 桁>）」と、足したコミットの一覧、変えたファイル、テストと検査の最後の行、"
@@ -83,13 +88,20 @@ def load_models(path: Path = MODELS_MD) -> dict:
         except (ValueError, IndexError):
             continue
     return {
-        "models": {r[0]: {"session": r[1], "agent": r[2]} for r in t.get("モデルの表", []) if len(r) >= 3},
+        "models": {r[0]: {"session": r[1], "agent": r[2], "effort": effort_of(r[0], r[3] if len(r) >= 4 else "")}
+                   for r in t.get("モデルの表", []) if len(r) >= 3},
         "words": {r[0]: [w.strip() for w in re.split(r"[、,]", r[1]) if w.strip()] for r in t.get("難易度の語", []) if len(r) >= 2},
         "hard_steps": scale.get("手数がこの数以上なら難しい", 40),
         "hard_skills": scale.get("触るスキルがこの数以上なら難しい", 3),
         "guess": {lv: scale.get(f"手数が分からないときの見積もり（{lv}）", d) for lv, d in zip(LEVELS, (5, 15, 30))},
         "alias": [(r[0], r[1]) for r in t.get("親のモデルと Agent の model", []) if len(r) >= 2],
     }
+
+
+def effort_of(level: str, cell: str = "") -> str:
+    """表のエフォートの欄。欄が無い古い表と、決まった語でない値は、low にする（サブは、できるだけ最低のエフォートで動かす）。"""
+    cell = (cell or "").strip().lower()
+    return cell if cell in EFFORTS else EFFORT_DEFAULT.get(level, "medium")
 
 
 def skills_of(paths) -> set:
@@ -114,13 +126,14 @@ def difficulty(task: dict, cfg: dict) -> str:
 
 
 def model_for(level: str, parent_model: str, cfg: dict) -> dict:
-    """難易度から、create_session に渡す model と、Agent ツールに渡す model を返す。Agent が None なら model を省く。"""
+    """難易度から、create_session に渡す model と、Agent ツールに渡す model と、両方に渡す effort を返す。Agent が None なら model を省く。
+    effort は、親のエフォートを引き継がずに表から選ぶ（易しい作業を親と同じ max で動かすと、トークンを余計に使う）。"""
     row = cfg["models"].get(level) or cfg["models"].get("普通") or {"session": SAME, "agent": SAME}
     session = parent_model if row["session"] == SAME else row["session"]
     agent = row["agent"]
     if agent == SAME:
         agent = next((a for prefix, a in cfg["alias"] if parent_model and parent_model.startswith(prefix)), None)
-    return {"session": session or None, "agent": agent}
+    return {"session": session or None, "agent": agent, "effort": row.get("effort") or effort_of(level)}
 
 
 # ---- 作業の列 ----
@@ -256,26 +269,28 @@ def plan(tasks: list, cfg: dict, *, repo: str, branch: str, parent_model: str, p
         model = model_for(level, parent_model, cfg)
         deny = sorted({p for j, ps in enumerate(all_paths) if j != i for p in ps} | set(keep))
         b = {"title": f"FB {repo_name} {title}", "topic": title, "tags": ["feedback-session:auto", f"ciel:fanout:{slug(g[0].get('slug') or title)}"],
-             "difficulty": level, "model": model["session"], "agent_model": model["agent"],
+             "difficulty": level, "model": model["session"], "agent_model": model["agent"], "effort": model["effort"],
              "steps": sum(t["steps"] for t in g), "allow": all_paths[i], "deny": deny, "tasks": g}
         b["prompt"] = prompt(b, repo=repo, branch=branch)
         if agents:
-            b["agent"] = agent_call(f"開発 {title}", b["prompt"], b["agent_model"])
+            b["agent"] = agent_call(f"開発 {title}", b["prompt"], b["agent_model"], b["effort"])
         else:
             b["create_session"] = {"title": b["title"], "source_url": f"https://github.com/{repo}", "source_revision": branch,
-                                   "outcome_branch": branch, "model": b["model"], "permission_mode": permission_mode or "<親の permission_mode>",
+                                   "outcome_branch": branch, "model": b["model"], "effort": b["effort"], "permission_mode": permission_mode or "<親の permission_mode>",
                                    "tags": b["tags"], "prompt": b["prompt"]}
         out["bundles"].append(b)
     return out
 
 
-def agent_call(description: str, text: str, model) -> dict:
+def agent_call(description: str, text: str, model, effort: str = "") -> dict:
     """Agent ツールにそのまま渡す欄。裏で動かし（親は取りまとめに戻る）、worktree で切り離す（同時に動く物どうしで作業の木を壊さない）。
-    model は表の Agent の列。None なら省く（親と同じモデルで動く）。"""
+    model は表の Agent の列。None なら省く（親と同じモデルで動く）。effort は表のエフォートの列（内容にそった値。親のエフォートは引き継がない）。"""
     call = {"description": description[:40], "prompt": text, "subagent_type": "general-purpose",
             "run_in_background": True, "isolation": "worktree"}
     if model:
         call["model"] = model
+    if effort in EFFORTS:
+        call["effort"] = effort
     return call
 
 
@@ -291,7 +306,7 @@ def prompt(b: dict, *, repo: str, branch: str) -> str:
     lines += ["足したい記録（教訓、README の行、週報の行）と、触らない場所の直しは、最後の報告に書いてください。親が書きます。",
               "", "# ブランチと push（大事）"] + [f"- {r.format(branch=branch)}" for r in RULES_PUSH]
     lines += ["", "# やらないこと", "。".join(RULES_DONT) + "。",
-              "", "# 検査と終わり", "変えたスクリプトのテストと、リポジトリの検査（あれば ./scripts/validate.sh）を通す。長いコマンドは run_in_background で、出力はファイルへ。sleep や polling をしない。",
+              "", "# 検査と終わり", "変えたスクリプトのテストだけを通す。リポジトリ全体の検査（./scripts/validate.sh、precheck、テスト一式）は、親が取り込んだあとに 1 回通すので、動かさない。予算: ツールの往復には上限がある（フックが数え、近づくと知らせる）。ファイルは探してから要る範囲だけ読み、同じ調べ物を繰り返さず、報告は 10 行までにする。長いコマンドは run_in_background で、出力はファイルへ。sleep や polling をしない。",
               "週の上限に当たりそうなら、途中でもコミットして push し、報告して止まる。", REPORT.format(title=b["topic"], branch=branch)]
     return "\n".join(lines)
 
@@ -313,7 +328,7 @@ def plan_markdown(p: dict) -> str:
                     "セッションは作らない。終わりの通知が来たら、親のブランチを fetch して差分を読み、検査を通して取り込む。"]
         else:
             out += ["", "立て方: 束ごとに create_session（title、source_url、source_revision、outcome_branch、model、permission_mode、tags、prompt は JSON の create_session の欄）を呼び、"
-                    "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は渡さない（欄を使うのはユーザーが言ったときだけ）。"]
+                    "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は JSON の値を渡す（難易度で選んだ値。親のエフォートは引き継がない）。"]
         for b in p["bundles"]:
             out += ["", f"## {b['title']}", f"tags: {', '.join(b['tags'])}", "", "```", b["prompt"], "```"]
     if p["parent_tasks"]:

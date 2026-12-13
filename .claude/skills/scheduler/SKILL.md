@@ -143,9 +143,11 @@ Routine で始まったセッションは、最初に `git remote -v` を出す�
 | 名前 | cron（UTC） | プロンプト |
 |---|---|---|
 | `long-dev` | `0 0 * * *` | 形は `long-dev` の「作るもの」。始め（エージェントを立てる）→ 報告（日付で日報・週報・月報）→ まとめ（聞かずに PR とマージ）→ `auto-dev L= E=` |
-| `auto-dev 朝夕` | `0 0,9 * * *` | <owner/repo> で auto-dev E=1h を実行する。優先: <指示> |
+| `auto-dev 朝夕` | `0 0,9 * * *` | <owner/repo> で auto-dev E=1h を実行する。優先: <指示>。サイクルごとに agents.py plan の顔ぶれを Agent ツールで立て、子のセッションは増やさない |
 
 報告と開発は long-dev の1つの Routine にまとめる。4つに分けると一覧が埋まり、順番もずれる。
+long-dev と auto-dev の Routine の文が古い決まりのまま残っていたら、その Routine が書き込む会話で、`.claude/skills/long-dev/scripts/routine_fix.py` が出す全文を `update_trigger` の `prompt` に渡して直します
+（`long-dev` の「ルーティンの文が古いとき」）。足す 1 行は上の定型の文と同じにしてあるので、定型を変えたら `.claude/skills/long-dev/hooks/stale_routine.py` の表も合わせます。
 
 配布用の private リポジトリの配布は Actions の schedule で、Routine ではない。土曜 09:00 JST。
 

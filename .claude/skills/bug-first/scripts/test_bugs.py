@@ -2,9 +2,12 @@
 """bugs.py（バグの帳簿の読み書き）を、一時ディレクトリの帳簿で確かめる。
 
 帳簿が違うことを言うと、フックが「直していない致命的は無い」と通してしまう。足す・書き換える・数える、の 3 つを実際のファイルで見る。
+Issue の欄は、Issue を作るツール（auto-dev の issues.py）とフックが「Issue に残っているか」を決める元なので、読み方（欄が先、知った所があと）を見る。
+--add が Issue を作る所は、偽の gh が要るので、auto-dev の test_issues.py で見る。
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,8 +19,16 @@ sys.path.insert(0, str(HERE))
 import bugs  # noqa: E402
 
 
+# --add は Issue も作る。このテストは origin の無い一時ディレクトリで動かすので、作る所までは行かない。
+# 一時ディレクトリが、origin のあるリポジトリの中に置かれた場合に備えて、PATH の先頭に、必ず失敗する偽の gh を置く（本物の GitHub に作らない）
+_BIN = tempfile.TemporaryDirectory()
+(Path(_BIN.name) / "gh").write_text("#!/bin/sh\necho 'gh: テストでは使わない (HTTP 403)' >&2\nexit 1\n", encoding="utf-8")
+(Path(_BIN.name) / "gh").chmod(0o755)
+
+
 def run(root, *args):
-    r = subprocess.run([sys.executable, str(HERE / "bugs.py"), "--root", str(root), *args], capture_output=True, text=True, timeout=60)
+    env = dict(os.environ, PATH=f"{_BIN.name}{os.pathsep}{os.environ.get('PATH', '')}")
+    r = subprocess.run([sys.executable, str(HERE / "bugs.py"), "--root", str(root), *args], capture_output=True, text=True, timeout=60, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -72,6 +83,17 @@ class AddAndSet(Base):
         ids = [bugs.add(self.root, f"不具合 {i}")["id"] for i in range(3)]
         self.assertEqual(ids, ["B-001", "B-002", "B-003"])
 
+    def test_id_skips_numbers_taken_on_other_branches(self):
+        # 同時に作業するほかの AI や人が、別のブランチで取った番号を、もう一度取らない
+        def g(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *a], check=True, capture_output=True)
+        g("init", "-q", "-b", "main")
+        self.assertEqual(bugs.add(self.root, "main の不具合")["id"], "B-001")
+        g("add", "-A"), g("commit", "-q", "-m", "1"), g("checkout", "-q", "-b", "other")
+        self.assertEqual([bugs.add(self.root, f"ほかのブランチの不具合 {i}")["id"] for i in range(3)], ["B-002", "B-003", "B-004"])
+        g("add", "-A"), g("commit", "-q", "-m", "2"), g("checkout", "-q", "main")
+        self.assertEqual(bugs.add(self.root, "main に戻って足した不具合")["id"], "B-005")  # main の帳簿には B-001 しか無い
+
     def test_explicit_severity_is_kept(self):
         self.assertEqual(bugs.add(self.root, "ボタンの文言が古い", severity="重い")["重さ"], "重い")
 
@@ -119,6 +141,40 @@ class AddAndSet(Base):
         bugs.add(self.root, "起動しない")
         self.assertIsNone(bugs.set_fields(self.root, "B-009", {"状態": "修正中"}))
         self.assertIsNone(bugs.set_fields(self.root / "none", "B-001", {"状態": "修正中"}))
+
+
+class IssueField(Base):
+    def test_issue_of_reads_the_field_first_then_the_source(self):
+        for b, want in (({"Issue": "#12", "知った所": "Issue #5"}, (12, "")), ({"Issue": "", "知った所": "Issue #102 の報告"}, (102, "")),
+                        ({"Issue": "", "知った所": "Issue #103 の 2"}, (103, "2")),  # 入れ物の項目。Issue はあるが、項目だけは閉じられない
+                        # 項目の番号は、英字で始まることがある。Issue そのものと読むと、直したときの Fixes #103 が入れ物ごと閉じる
+                        ({"Issue": "", "知った所": "Issue #103 の B2"}, (103, "B2")), ({"Issue": "", "知った所": "Issue #103 の S-outside"}, (103, "S-outside")),
+                        ({"Issue": "", "知った所": "ユーザーの発言"}, (0, "")), ({}, (0, ""))):
+            self.assertEqual(bugs.issue_of(b), want, b)
+
+    def test_add_writes_the_field_and_fills_it_when_the_bug_came_from_an_issue(self):
+        bugs.add(self.root, "並びが逆", source="ユーザーの発言")
+        bugs.add(self.root, "取り込みが止まる", source="Issue #105")
+        bugs.add(self.root, "止めた直後にもう一度止める", source="Issue #103 の 2")
+        self.assertEqual([b["Issue"] for b in bugs.load(self.root)], ["", "#105", ""])
+        self.assertEqual(self.text().count("\n- Issue:"), 4)  # 3 節と、ひな形の見本の 1 つ。手で足す人にも、欄があると分かる
+
+    def test_set_writes_the_issue_number_and_the_evidence(self):
+        code, out = run(self.root, "--add", "並びが逆")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(run(self.root, "--set", "B-001", "--issue", "#12", "--state", "確認待ち", "--evidence", "pytest -q は 3 passed")[0], 0)
+        b = bugs.load(self.root)[0]
+        self.assertEqual((b["Issue"], b["根拠"], b["状態"]), ("#12", "pytest -q は 3 passed", "確認待ち"))
+        code, out = run(self.root, "--set", "B-001", "--issue", "十二")
+        self.assertEqual(code, 2)
+        self.assertEqual(bugs.load(self.root)[0]["Issue"], "#12")
+
+    def test_add_in_a_place_without_origin_says_no_issue_was_made(self):
+        # origin の無い場所には、Issue を作る先が無い。帳簿には足し、作っていないことを 1 行で言う（作ったように見せない）
+        code, out = run(self.root, "--add", "並びが逆")
+        self.assertEqual(code, 0, out)
+        self.assertIn("B-001 を足しました", out)
+        self.assertIn("Issue は作っていない（origin が無いリポジトリ）", out)
 
 
 class OpenFatal(Base):
@@ -175,6 +231,19 @@ class Cli(Base):
         self.assertEqual(json.loads(out), [])
         code, out = run(self.root, "--stats")
         self.assertIn("見つけた 1、直した 1、残り 0", out)
+
+    def test_list_survives_closed_pipe(self):
+        """| head のように読む側が先に閉じても、Traceback を出さずに終わる（B-039）。"""
+        run(self.root, "--add", "起動しない")
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        p = subprocess.Popen([sys.executable, str(HERE / "bugs.py"), "--root", str(self.root), "--list"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        p.stdout.close()  # 読む側が先に閉じた状態
+        err = p.stderr.read()
+        p.stderr.close()
+        p.wait(timeout=60)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("BrokenPipeError", err)
 
     def test_errors(self):
         self.assertEqual(run(self.root, "--set", "B-001", "--state", "修正中")[0], 1)
