@@ -528,11 +528,12 @@ def update_apply() -> dict[str, Any]:
     if not found or not found.get("setup"):
         return {"current": updater.current(), "newer": None}
     try:
-        path = updater.download(found["setup"])
+        path = updater.download(found["setup"], digest=found.get("digest"))
         updater.launch(path)
     except Exception as exc:
         raise HTTPException(500, f"更新を取れませんでした: {exc}") from exc
-    return {"current": updater.current(), "newer": found, "setup": str(path)}
+    return {"current": updater.current(), "newer": found, "setup": str(path),
+            "verified": bool(updater.LAST_DOWNLOAD.get("verified"))}
 
 
 # --------------------------------------------------------------------------- #

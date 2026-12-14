@@ -1395,7 +1395,7 @@
     if (!pressed) toast(`新しい版 ${r.newer.version} があります（設定 → このアプリ）`);
     $('applyUpdate').addEventListener('click', async () => {
       $('applyUpdate').disabled = true; $('applyUpdate').textContent = '取っています…';
-      try { const a = await api('/api/update', { method: 'POST' }); note.textContent = a.setup ? `Setup.exe を取って開きました。案内に沿って入れてください（${a.setup}）` : '新しい版はありませんでした。'; }
+      try { const a = await api('/api/update', { method: 'POST' }); note.textContent = a.setup ? `Setup.exe を取って開きました。案内に沿って入れてください（${a.setup}）${a.verified ? '。中身は公開の sha256 と照合済みです' : '。この版は公開側に sha256 が無く、中身を照合していません'}` : '新しい版はありませんでした。'; }
       catch (e) { note.textContent = String(e.message || e); note.className = 'note err'; }
     });
   };

@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -18,6 +20,16 @@ from typing import Any, Callable
 from . import paths
 
 REPO = "maguro-jp/company"
+log = logging.getLogger(__name__)
+
+# 最後に取った Setup.exe を照合したか。digest の無い古い Release では False（取ることは止めない）。
+LAST_DOWNLOAD: dict[str, Any] = {"path": None, "verified": False}
+
+
+class DigestMismatch(RuntimeError):
+    """取った中身が Release の digest と合わないとき。壊れた物や差し替えられた物を起こさないために止める。"""
+
+
 URL = os.environ.get("COMPANY_UPDATE_URL", f"https://api.github.com/repos/{REPO}/releases/latest")
 
 
@@ -58,17 +70,25 @@ def check(url: str = URL, timeout: float = 8.0, quiet: bool = True) -> dict[str,
     version = str(data.get("tag_name") or data.get("version") or "")
     if not version or not newer(version, current()):
         return None
-    setup = next((a.get("browser_download_url") for a in data.get("assets", [])
-                  if str(a.get("name", "")).lower().endswith(".exe")), None)
-    return {"version": version.lstrip("vV"), "setup": setup, "page": data.get("html_url", ""),
+    asset = next((a for a in data.get("assets", [])
+                  if str(a.get("name", "")).lower().endswith(".exe")), None) or {}
+    return {"version": version.lstrip("vV"), "setup": asset.get("browser_download_url"),
+            "digest": asset.get("digest"), "page": data.get("html_url", ""),
             "notes": (data.get("body") or "").strip()[:400]}
 
 
-def download(url: str, on_progress: Callable[[int, int], None] | None = None) -> Path:
-    """Setup.exe を更新の置き場に取る。途中で切れても壊れたファイルを残さないよう、別名で取ってから名前を替える。"""
+def download(url: str, on_progress: Callable[[int, int], None] | None = None,
+             digest: str | None = None) -> Path:
+    """Setup.exe を更新の置き場に取る。途中で切れても壊れたファイルを残さないよう、別名で取ってから名前を替える。
+    digest（Release の asset の "sha256:…"）があれば照合し、合わなければ .part を消して DigestMismatch を上げる。
+    digest が無い古い Release は照合せずに取り、LAST_DOWNLOAD["verified"] を False にして記録に残す。"""
     dest = updates_dir() / url.rsplit("/", 1)[-1]
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
+    algo, _, want = (digest or "").partition(":")
+    check_it = algo.lower() == "sha256" and bool(want)
+    LAST_DOWNLOAD.update(path=None, verified=False)
+    h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "Company"})
     with urllib.request.urlopen(req, timeout=60) as r, part.open("wb") as fh:
         total = int(r.headers.get("Content-Length") or 0)
@@ -78,10 +98,20 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None) ->
             if not chunk:
                 break
             fh.write(chunk)
+            h.update(chunk)
             done += len(chunk)
             if on_progress:
                 on_progress(done, total)
+    if check_it:
+        got = h.hexdigest()
+        if got != want.strip().lower():
+            part.unlink(missing_ok=True)
+            raise DigestMismatch(f"取った Setup.exe の中身が公開されている物と一致しません（sha256 の期待値 {want[:12]}…、"
+                                 f"実際 {got[:12]}…）。壊れているか差し替えられている恐れがあるので置きませんでした")
+    else:
+        log.warning("Release に sha256 の digest が無いので、%s の中身を照合していません", url)
     part.replace(dest)
+    LAST_DOWNLOAD.update(path=str(dest), verified=check_it)
     return dest
 
 
