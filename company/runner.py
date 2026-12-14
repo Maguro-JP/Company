@@ -135,7 +135,9 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(settings.get("roles"), dict):
         settings["roles"] = {}
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = SETTINGS_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_PATH)
     return settings
 
 

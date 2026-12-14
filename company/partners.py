@@ -284,7 +284,9 @@ def load(path: Path | None = None, registry: Path | None = None) -> list[dict[st
 def save_extra(entries: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or PARTNERS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def get(partner_id: str) -> dict[str, Any] | None:

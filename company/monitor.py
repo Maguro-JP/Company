@@ -35,7 +35,9 @@ def _load(path: Path | None = None) -> list[dict[str, Any]]:
 def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or WATCHES_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
 
 
 def listing(path: Path | None = None) -> list[dict[str, Any]]:
