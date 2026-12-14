@@ -552,7 +552,7 @@ def partners_list() -> dict[str, Any]:
 
 @app.get("/api/staff")
 def staff_list() -> dict[str, Any]:
-    """子会社ごとの社員（CharacterDesigner の手順で組んだドット絵）。tools/staff_build.py が書く。"""
+    """子会社ごとの社員（デフォルメのアニメ調のイラスト）。tools/staff_build.py が書く。"""
     path = UI_DIR / "staff" / "staff.json"
     if not path.exists():
         return {"staff": []}

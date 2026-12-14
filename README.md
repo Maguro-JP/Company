@@ -204,7 +204,6 @@ ui/index.html        画面。依存なしの単一ファイル。キャラク�
 ui/characters/       役職のキャラクターの絵（PNG、背景は透明）。無い役職は index.html の SVG の姿に落ちる
 ui/icon/             アプリのアイコン（app.ico はショートカットと Setup.exe、app-256.png はウィンドウ、app-64.png は画面のタブ）
 company/paths.py     置き場（プログラム・作業場・模型）を 1 か所で決める
-company/migrate.py   作業場の用意と、更新のときの同梱物の反映
 tools/known_bundled.py  配った同梱物のハッシュの表を作る（コミットの前に 1 回）
 company/migrate.py   配布版の作業場を整える。最初の起動と更新、前の版からの移行
 company/updater.py   アプリ本体の更新。releases/latest と VERSION を比べ、Setup.exe を取って開く
@@ -219,8 +218,8 @@ data/decisions/      review サイクルの記録
 data/runs.csv        役職ごとの実行の実績（ターン・トークン・終了理由）。review の共有コンテキストに直近分が載る
 ```
 
-実装系の役職（builder / cto / cmo）だけ `write_file` を持つ。確認系（ceo / cfo / ops）は読み取りと
-コマンド実行のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
+実装系の役職（builder / cto / cmo）だけ `write_file` と `run_command` を持つ。確認系（ceo / cfo / ops）は
+読み取りの道具のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
 
 ツールは全てリポジトリ内に閉じる。外のパスを指定するとエラーが返り、モデルはそれを見て別の手を打つ。
 `git commit` は道具の側でテストを先に走らせ、落ちていればコミットしない（憲章 4 節をお願いではなく仕組みで守る）。
