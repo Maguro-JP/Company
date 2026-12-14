@@ -204,5 +204,29 @@ WRITE: dict[str, tuple[ToolSpec, ToolFn]] = {
 }
 
 
-def toolset(can_write: bool) -> dict[str, tuple[ToolSpec, ToolFn]]:
-    return WRITE if can_write else READ_ONLY
+# autonomy（company.yaml）のキーごとに、道具の側で止めるコマンドの形。write_code は toolset で書き込みの道具を渡さないことで止める。
+# お願い（文脈の「できない」）だけだと、模型が読み飛ばして実行してしまうため、実行の前に断る。
+AUTONOMY_PATTERNS: dict[str, re.Pattern] = {
+    "commit": COMMIT_PATTERN,
+    "push": re.compile(r"\bgit(?:\s+-\S*(?:\s+[^-\s]\S*)?)*\s+push\b"),
+    "can_merge_pull_requests": re.compile(r"\bgh\s+pr\s+merge\b|/pulls/\d+/merge\b"),
+}
+
+
+def _autonomy_refusal(command: str, autonomy: dict[str, Any]) -> str | None:
+    for key, pattern in AUTONOMY_PATTERNS.items():
+        if not autonomy.get(key, True) and pattern.search(command):
+            return f"実行しませんでした: autonomy の {key} が false です（company.yaml）。オーナー作業として書き出してください。"
+    return None
+
+
+def toolset(can_write: bool, autonomy: dict[str, Any] | None = None) -> dict[str, tuple[ToolSpec, ToolFn]]:
+    if not can_write:
+        return READ_ONLY
+    if not autonomy or all(autonomy.get(key, True) for key in AUTONOMY_PATTERNS):
+        return WRITE
+
+    def guarded_run_command(args: dict[str, Any]) -> str:
+        return _autonomy_refusal(args["command"], autonomy) or run_command(args)
+
+    return {**WRITE, "run_command": (WRITE["run_command"][0], guarded_run_command)}

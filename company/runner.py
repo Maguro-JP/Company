@@ -364,7 +364,7 @@ def run_role(
         provider=provider,
         system=_system_for(agent.instructions, settings, bool(instruction)),
         task=_task_for(role, shared, instruction),
-        tools={**toolkit.toolset(can_write), **partners.toolset()},
+        tools={**toolkit.toolset(can_write, config.autonomy), **partners.toolset()},
         emit=run.emit,
         max_turns=int(settings.get("max_turns", 60)),
         temperature=float(settings.get("temperature", 0.2)),
