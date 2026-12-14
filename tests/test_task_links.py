@@ -85,6 +85,17 @@ class TaskLinksTest(unittest.TestCase):
         self.assertIn("error", out[0])
         self.assertIn("失敗", task_links.listing()[0]["last"])
 
+    def test_sync_all_keeps_link_added_during_network(self):
+        task_links.add("todoist", token="tok")
+
+        def http(*a):
+            task_links.add("github", target="o/r")  # 同期の通信中に足されたリンク
+            return {"results": [], "next_cursor": None}
+        task_links.sync_all(http)
+        kinds = [r["kind"] for r in task_links.listing()]
+        self.assertEqual(sorted(kinds), ["github", "todoist"])
+        self.assertIn("取り込み", task_links.listing()[0]["last"])
+
 
 if __name__ == "__main__":
     unittest.main()
