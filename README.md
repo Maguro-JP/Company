@@ -210,6 +210,7 @@ company/updater.py   アプリ本体の更新。releases/latest と VERSION を�
 company/partners.py  同じ作者のツールとの連携。疎通、MCP の呼び手、役職の道具への橋、AdaptiveAIStudio への登録
 company/org.py       会社の形（親会社 → 子会社 → 部門 → 部署 → 課）。org.yaml を読み、席と役職を検証し、画面用に数を乗せる
 docs/help/install.md 入れる・置き場・更新・前の版から・消す
+CHANGELOG.md         版ごとの変更履歴
 docs/knowledge/learning/user-tools.md  オーナーが作った道具の表（公開分。何か・起こし方・口・置き場）。参考にするとき・呼ぶときはここから
 android/             スマホ用の殻（Company.apk）。build.sh が組み、e2e.py がエミュレーターで確かめる
 packaging/company/   Setup.exe の組み方（build.sh、installer.nsi）。VERSION が版
