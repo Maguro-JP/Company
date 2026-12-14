@@ -11,10 +11,9 @@ AI のクライアントや自社のツールは Origin を付けずに 127.0.0.
 from __future__ import annotations
 
 import json
-import os
 from urllib.parse import urlsplit
 
-LOCAL = {"127.0.0.1", "localhost", "::1"}
+LOCAL = {"127.0.0.1", "localhost", "::1"}   # 試験は、ここに試験のクライアントの名前（testserver）を足す
 GUARDED = ("/api", "/mcp")   # 画面の HTML と絵は、読まれても困らないので見ない
 
 
@@ -26,16 +25,11 @@ def _name(host: str) -> str:
     return host.rsplit(":", 1)[0] if ":" in host else host
 
 
-def allowed_hosts() -> set[str]:
-    extra = {h.strip().lower() for h in os.environ.get("COMPANY_EXTRA_HOSTS", "").split(",") if h.strip()}
-    return LOCAL | extra
-
-
 def refusal(path: str, headers: dict[str, str]) -> str:
     """断る理由を返す。通すなら空。headers のキーは小文字。"""
     if not path.startswith(GUARDED):
         return ""
-    hosts = allowed_hosts()
+    hosts = LOCAL
     if _name(headers.get("host", "")) not in hosts:
         return "この PC の外の名前で呼ばれました"
     origin = headers.get("origin")
