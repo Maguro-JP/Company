@@ -247,5 +247,18 @@ class RoleDefinitionTest(unittest.TestCase):
         self.assertIn("残さず", section)
 
 
+
+class ReadRepoFileUnresolvedRootTest(unittest.TestCase):
+    """ROOT が resolve されていない（.. を含む）ときも、中のファイルを読める。"""
+
+    def test_reads_file_under_unresolved_root(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text("x", encoding="utf-8")
+            (Path(d) / "sub").mkdir()
+            with mock.patch.object(controls, "ROOT", Path(d) / "sub" / ".."):
+                self.assertEqual(controls.read_repo_file("a.txt").get("content"), "x")
+
+
 if __name__ == "__main__":
     unittest.main()
