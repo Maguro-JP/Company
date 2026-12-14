@@ -80,8 +80,55 @@ def load_settings() -> dict[str, Any]:
     return settings
 
 
+KEPT = "********"   # 画面に返す「保存済み」の印。この値のまま保存されたら、元の鍵を残す
+
+
+def _mask_url(url: str) -> str:
+    """Webhook の URL は、どこのサービスかだけを見せる（道の部分が鍵）。"""
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}/{KEPT}" if parts.scheme and parts.netloc else KEPT
+
+
+def public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """画面と API に返す設定。鍵そのものは返さない（画面は、変えるときだけ打ち直せばよい）。
+    保存した鍵を HTTP で返すと、この PC の番地に届いた相手がだれでも読めてしまう。"""
+    out = dict(load_settings() if settings is None else settings)
+    if out.get("api_key"):
+        out["api_key"] = KEPT
+    if out.get("webhook_url"):
+        out["webhook_url"] = _mask_url(str(out["webhook_url"]))
+    roles = {}
+    for role, over in (out.get("roles") or {}).items():
+        over = dict(over) if isinstance(over, dict) else over
+        if isinstance(over, dict) and over.get("api_key"):
+            over["api_key"] = KEPT
+        roles[role] = over
+    out["roles"] = roles
+    return out
+
+
+def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """画面が「保存済み」の印のまま送り返した鍵を、元の値に戻す。"""
+    patch = dict(patch)
+    if patch.get("api_key") == KEPT:
+        patch["api_key"] = current.get("api_key", "")
+    if current.get("webhook_url") and patch.get("webhook_url") == _mask_url(str(current["webhook_url"])):
+        patch["webhook_url"] = current["webhook_url"]
+    if isinstance(patch.get("roles"), dict):
+        was = current.get("roles") if isinstance(current.get("roles"), dict) else {}
+        roles = {}
+        for role, over in patch["roles"].items():
+            if isinstance(over, dict) and over.get("api_key") == KEPT:
+                over = {**over, "api_key": (was.get(role) or {}).get("api_key", "")}
+            roles[role] = over
+        patch["roles"] = roles
+    return patch
+
+
 def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     settings = load_settings()
+    patch = _keep_secrets(patch, settings)
     for key in DEFAULT_SETTINGS:
         if key in patch:
             settings[key] = patch[key]
