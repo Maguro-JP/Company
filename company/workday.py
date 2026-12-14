@@ -225,8 +225,9 @@ class Workday:
             while True:
                 try:
                     self.tick()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    self.log.append(f"{datetime.now():%H:%M} 常駐の処理がうまくいきませんでした: {type(exc).__name__}: {exc}")
+                    self.log = self.log[-50:]
                 time.sleep(60)
 
         self._thread = threading.Thread(target=loop, daemon=True)
