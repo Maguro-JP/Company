@@ -40,6 +40,37 @@ class ServerTest(unittest.TestCase):
         self.assertIn("builder", [r["role"] for r in s["roles"]])
         self.assertEqual(s["settings"]["provider"], "builtin")
 
+    def test_saved_keys_are_not_returned(self):
+        """保存した鍵は HTTP で返さない。画面が印のまま保存し直しても、元の鍵が残る。"""
+        hook = "https://hooks.example.com/services/T0/B0/secret-path"
+        self.client.post("/api/settings", json={"api_key": "sk-real-key", "webhook_url": hook,
+                                                "roles": {"ceo": {"api_key": "sk-role-key"}}})
+        shown = self.client.get("/api/state").json()["settings"]
+        body = json.dumps(shown)
+        for secret in ("sk-real-key", "sk-role-key", "secret-path"):
+            self.assertNotIn(secret, body)
+        self.assertTrue(shown["api_key"] and shown["webhook_url"].startswith("https://hooks.example.com/"))
+        self.client.post("/api/settings", json={k: shown[k] for k in ("api_key", "webhook_url", "roles")} | {"model": "m2"})
+        saved = runner.load_settings()
+        self.assertEqual((saved["api_key"], saved["webhook_url"], saved["roles"]["ceo"]["api_key"], saved["model"]),
+                         ("sk-real-key", hook, "sk-role-key", "m2"))
+        self.client.post("/api/settings", json={"api_key": ""})
+        self.assertEqual(runner.load_settings()["api_key"], "")
+
+    def test_other_sites_cannot_call_the_company(self):
+        """ブラウザで開いた別のサイトと、名前を向け直す手口からは、/api と /mcp に届かない。AI のクライアントは届く。"""
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for headers in ({"origin": "https://evil.example"}, {"origin": "null"}, {"sec-fetch-site": "cross-site"},
+                        {"host": "evil.example"}, {"host": "evil.example:8000", "origin": "http://evil.example:8000"}):
+            self.assertEqual(self.client.post("/mcp", json=call, headers=headers).status_code, 403, headers)
+            self.assertEqual(self.client.get("/api/state", headers=headers).status_code, 403, headers)
+        for headers in ({}, {"host": "127.0.0.1:8000"}, {"host": "localhost:8000", "origin": "http://localhost:8000"},
+                        {"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000", "sec-fetch-site": "same-origin"},
+                        {"host": "[::1]:8000"}):
+            self.assertEqual(self.client.post("/mcp", json=call, headers=headers).status_code, 200, headers)
+            self.assertEqual(self.client.get("/api/state", headers=headers).status_code, 200, headers)
+        self.assertEqual(self.client.get("/", headers={"sec-fetch-site": "cross-site"}).status_code, 200)
+
     def test_settings_round_trip(self):
         r = self.client.post("/api/settings", json={"model": "fake-7b", "temperature": 0.7, "max_tokens_per_run": 5000}).json()
         self.assertEqual(r["model"], "fake-7b")

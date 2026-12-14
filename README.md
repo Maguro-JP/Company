@@ -204,13 +204,13 @@ ui/index.html        画面。依存なしの単一ファイル。キャラク�
 ui/characters/       役職のキャラクターの絵（PNG、背景は透明）。無い役職は index.html の SVG の姿に落ちる
 ui/icon/             アプリのアイコン（app.ico はショートカットと Setup.exe、app-256.png はウィンドウ、app-64.png は画面のタブ）
 company/paths.py     置き場（プログラム・作業場・模型）を 1 か所で決める
-company/migrate.py   作業場の用意と、更新のときの同梱物の反映
 tools/known_bundled.py  配った同梱物のハッシュの表を作る（コミットの前に 1 回）
 company/migrate.py   配布版の作業場を整える。最初の起動と更新、前の版からの移行
 company/updater.py   アプリ本体の更新。releases/latest と VERSION を比べ、Setup.exe を取って開く
 company/partners.py  同じ作者のツールとの連携。疎通、MCP の呼び手、役職の道具への橋、AdaptiveAIStudio への登録
 company/org.py       会社の形（親会社 → 子会社 → 部門 → 部署 → 課）。org.yaml を読み、席と役職を検証し、画面用に数を乗せる
 docs/help/install.md 入れる・置き場・更新・前の版から・消す
+CHANGELOG.md         版ごとの変更履歴
 docs/knowledge/learning/user-tools.md  オーナーが作った道具の表（公開分。何か・起こし方・口・置き場）。参考にするとき・呼ぶときはここから
 android/             スマホ用の殻（Company.apk）。build.sh が組み、e2e.py がエミュレーターで確かめる
 packaging/company/   Setup.exe の組み方（build.sh、installer.nsi）。VERSION が版
@@ -219,8 +219,8 @@ data/decisions/      review サイクルの記録
 data/runs.csv        役職ごとの実行の実績（ターン・トークン・終了理由）。review の共有コンテキストに直近分が載る
 ```
 
-実装系の役職（builder / cto / cmo）だけ `write_file` を持つ。確認系（ceo / cfo / ops）は読み取りと
-コマンド実行のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
+実装系の役職（builder / cto / cmo）だけ `write_file` と `run_command` を持つ。確認系（ceo / cfo / ops）は
+読み取りの道具のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
 
 ツールは全てリポジトリ内に閉じる。外のパスを指定するとエラーが返り、モデルはそれを見て別の手を打つ。
 `git commit` は道具の側でテストを先に走らせ、落ちていればコミットしない（憲章 4 節をお願いではなく仕組みで守る）。

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -84,6 +85,33 @@ class ToolsetTest(unittest.TestCase):
         names = set(toolkit.toolset(True))
         self.assertIn("run_command", names)
         self.assertIn("write_file", names)
+
+
+class AutonomyGuardTest(unittest.TestCase):
+    """autonomy で false の操作（commit、push、PR のマージ）を、道具の側で実行しない（B-004）。"""
+
+    def _run(self, autonomy, command):
+        _, fn = toolkit.toolset(True, autonomy)["run_command"]
+        with mock.patch.object(toolkit, "run_command", return_value="ran") as ran:
+            out = fn({"command": command})
+        return out, ran.called
+
+    def test_false_keys_refuse_without_running(self):
+        cases = [
+            ({"commit": False}, "git commit -m x"),
+            ({"push": False}, "git push origin HEAD"),
+            ({"can_merge_pull_requests": False}, "gh pr merge 3 --squash"),
+        ]
+        for autonomy, command in cases:
+            out, called = self._run(autonomy, command)
+            self.assertFalse(called, command)
+            self.assertIn(next(iter(autonomy)), out)
+
+    def test_other_commands_still_run(self):
+        autonomy = {"commit": False, "push": False, "can_merge_pull_requests": False}
+        out, called = self._run(autonomy, "git log --grep push")
+        self.assertTrue(called)
+        self.assertEqual(out, "ran")
 
 
 if __name__ == "__main__":

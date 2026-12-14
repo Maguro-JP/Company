@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .proc import hidden
-from . import controls, gemini, local_llm, mcp_http, org, partners, repos, runner, updater
+from . import controls, gemini, local_llm, localonly, mcp_http, org, partners, repos, runner, updater
 from . import config as config_module
 from . import paths
 from .config import ROOT, load_config
@@ -27,6 +27,7 @@ from .providers import ProviderError, answer_check, make_provider, provider_cata
 UI_DIR = paths.APP_ROOT / "ui"   # 画面はプログラム側。作業場（ROOT）ではない
 
 app = FastAPI(title="Company", docs_url=None, redoc_url=None)
+app.add_middleware(localonly.LocalOnly)   # 別のサイトのスクリプトと、名前を向け直す手口から /api と /mcp を守る
 app.include_router(mcp_http.router)
 # キャラクターの絵とアイコン。画面は依存なしの 1 ファイルだが、絵だけは別に置く（HTML に埋めると 1 MB を超える）
 app.mount("/characters", StaticFiles(directory=UI_DIR / "characters"), name="characters")
@@ -49,7 +50,7 @@ def state() -> dict[str, Any]:
         "autonomy": config.autonomy,
         "cadences": {k: v for k, v in config.raw.get("cadence", {}).items()},
         "roles": runner.list_roles(),
-        "settings": runner.load_settings(),
+        "settings": runner.public_settings(),
         "runs": runner.REGISTRY.history(),
         "workspace": str(ROOT),
     }
@@ -91,7 +92,8 @@ async def api_voice_listen(body: dict[str, Any] | None = None) -> dict[str, Any]
 
 @app.post("/api/settings")
 def update_settings(patch: SettingsPatch) -> dict[str, Any]:
-    return runner.save_settings(patch.model_dump(exclude_none=True))
+    runner.save_settings(patch.model_dump(exclude_none=True))
+    return runner.public_settings()
 
 
 @app.get("/api/providers")
@@ -278,6 +280,8 @@ def models(provider: str, base_url: str = "", api_key: str = "", context: int = 
         return {"models": [m["id"] for m in catalog if m["downloaded"]], "catalog": catalog}
     try:
         # モデル名は一覧取得に不要なのでダミーを入れる
+        if not api_key or api_key == runner.KEPT:   # 画面は保存した鍵を持っていない。保存した物で確かめる
+            api_key = str(runner.load_settings().get("api_key") or "")
         p = make_provider({"provider": provider, "base_url": base_url, "api_key": api_key, "model": "-"})
         return {"models": p.list_models()}
     except ProviderError as exc:
@@ -297,7 +301,10 @@ class CheckRequest(BaseModel):
 @app.post("/api/check")
 def check(req: CheckRequest) -> dict[str, Any]:
     """選んだ AI に 1 問送って、本当に答えるかを見る。設定の正しさはこれでしか分からない。"""
-    settings = {**runner.load_settings(), **req.model_dump(exclude_none=True)}
+    asked = req.model_dump(exclude_none=True)
+    if asked.get("api_key") in ("", runner.KEPT):   # 画面は保存した鍵を持っていない。保存した物で確かめる
+        asked.pop("api_key", None)
+    settings = {**runner.load_settings(), **asked}
     if req.role:
         settings = runner.settings_for_role(settings, req.role)
     try:
@@ -521,11 +528,12 @@ def update_apply() -> dict[str, Any]:
     if not found or not found.get("setup"):
         return {"current": updater.current(), "newer": None}
     try:
-        path = updater.download(found["setup"])
+        path = updater.download(found["setup"], digest=found.get("digest"))
         updater.launch(path)
     except Exception as exc:
         raise HTTPException(500, f"更新を取れませんでした: {exc}") from exc
-    return {"current": updater.current(), "newer": found, "setup": str(path)}
+    return {"current": updater.current(), "newer": found, "setup": str(path),
+            "verified": bool(updater.LAST_DOWNLOAD.get("verified"))}
 
 
 # --------------------------------------------------------------------------- #
@@ -544,7 +552,7 @@ def partners_list() -> dict[str, Any]:
 
 @app.get("/api/staff")
 def staff_list() -> dict[str, Any]:
-    """子会社ごとの社員（CharacterDesigner の手順で組んだドット絵）。tools/staff_build.py が書く。"""
+    """子会社ごとの社員（デフォルメのアニメ調のイラスト）。tools/staff_build.py が書く。"""
     path = UI_DIR / "staff" / "staff.json"
     if not path.exists():
         return {"staff": []}

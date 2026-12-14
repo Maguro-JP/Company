@@ -54,7 +54,9 @@ def _load(path: Path | None = None) -> list[dict[str, Any]]:
 def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or LINKS_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
 
 
 def public(link: dict[str, Any]) -> dict[str, Any]:
@@ -159,14 +161,16 @@ def _fetch(link: dict[str, Any], http: Http) -> list[dict[str, Any]]:
 
 def pull(link: dict[str, Any], http: Http = _http, tasks_path: Path | None = None) -> dict[str, Any]:
     """向こうの開いている仕事のうち、まだ帳簿に無いものを積む。"""
+    have = {(r.get("source"), r.get("ext_id")) for r in tasks._load(tasks_path, strict=True)}
     items = _fetch(link, http)
-    have = {(r.get("source"), r.get("ext_id")) for r in tasks._load(tasks_path)}
     added = 0
     for it in items:
         if (link["id"], it["ext_id"]) in have:
             continue
         row = tasks.add(it["title"], link.get("role") or "ceo", it["note"], by=link["name"],
                         priority=it["priority"], path=tasks_path)
+        if "error" in row:
+            raise RuntimeError(row["error"])
         tasks.update(row["id"], path=tasks_path, source=link["id"], ext_id=it["ext_id"])
         added += 1
     return {"link": link["id"], "seen": len(items), "added": added}
@@ -194,18 +198,25 @@ def push_done(row: dict[str, Any], http: Http = _http, path: Path | None = None)
 
 
 def sync_all(http: Http = _http, path: Path | None = None) -> list[dict[str, Any]]:
+    # 通信の間はロックを持たない（足す・消すを待たせない）。書く直前に読み直し、同期した行の last だけを反映する。
+    # 古い rows で丸ごと上書きすると、同期中に足したリンクが消え、消したリンクが戻るため
     out = []
-    rows = _load(path)
-    for link in rows:
+    lasts: dict[str, str] = {}
+    for link in _load(path):
         if link["kind"] == "mcp":
             continue
         try:
             res = pull(link, http)
-            link["last"] = f"取り込み {res['added']} 件（向こうに {res['seen']} 件）"
+            lasts[link["id"]] = f"取り込み {res['added']} 件（向こうに {res['seen']} 件）"
         except (RuntimeError, KeyError, TypeError, ValueError) as exc:
             res = {"link": link["id"], "error": str(exc)}
-            link["last"] = f"失敗: {exc}"
+            lasts[link["id"]] = f"失敗: {exc}"
         out.append(res)
-    if rows:
-        _save(rows, path)
+    if lasts:
+        with _LOCK:
+            rows = _load(path)
+            for row in rows:
+                if row["id"] in lasts:
+                    row["last"] = lasts[row["id"]]
+            _save(rows, path)
     return out

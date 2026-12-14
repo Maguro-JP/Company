@@ -18,7 +18,7 @@ RECENT_METRIC_ROWS = 8
 AUTONOMY_LABELS = {
     "write_code": "コードを書く", "run_tests": "テストを実行する", "commit": "コミットする", "push": "push する",
     "decide_roadmap": "次に何を作るかを決める", "decide_pricing": "価格を決める", "publish_externally": "対外的な文章を公開する",
-    "spend_money": "お金を使う",
+    "spend_money": "お金を使う", "can_merge_pull_requests": "PR をマージする",
 }
 
 

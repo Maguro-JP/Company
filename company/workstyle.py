@@ -107,8 +107,10 @@ def build(skills_dir: Path = SKILLS_DIR, root: Path = ROOT, max_chars: int = 120
         block = "\n".join(f"- {d}" for d in decisions)
         if not room(block):
             block = "\n".join(f"- {d}" for d in decisions[:8])
-            room(block)
-        lines += ["## オーナーが決めたこと", block, ""]
+            if not room(block):
+                block = ""
+        if block:
+            lines += ["## オーナーが決めたこと", block, ""]
     nexts = lessons_next(skills_dir)
     if nexts:
         block = "\n".join(f"- {n}" for n in nexts)

@@ -59,7 +59,9 @@ def _load(path: Path | None = None) -> dict[str, Any]:
 def _save(d: dict[str, Any], path: Path | None = None) -> None:
     path = path or STATE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _hash(token: str) -> str:

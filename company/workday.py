@@ -16,13 +16,13 @@ from . import guard, ideas, janitor, monitor, runner, task_links, tasks
 START_HOUR = 9
 END_HOUR = 18
 REST_MINUTES = 30
-FIRST_DELAY = 600
+FIRST_DELAY = 600  # 起動直後はオーナーの操作を先に受ける
 TASK_SYNC_MINUTES = 15  # 外のタスク管理を見に行く間隔（向こうに負担をかけない）
 PATROL_MINUTES = 60     # 警備の見回りの間隔。作業場のファイルを全部読むので、監視（5 分）ほど細かくしない
 # 夜勤組。人の会社の夜勤と同じく、日勤が帰ったあとに「夜に回す」と頼まれた仕事（開発、資料の準備、調査）、
 # 監視とトラブル対応、作る仕事を受け持つ。判断の要る仕事（方針、お金、外向けの文）は朝の日勤に残す。
 NIGHT_ROLES = ("builder", "cto", "ops")
-NIGHT_BUILDS = 2  # 夜通し回し続けて朝に読み切れない量を残さないため  # 起動直後はオーナーの操作を先に受ける
+NIGHT_BUILDS = 2  # 夜通し回し続けて朝に読み切れない量を残さないため
 
 
 class Day:
@@ -225,8 +225,9 @@ class Workday:
             while True:
                 try:
                     self.tick()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    self.log.append(f"{datetime.now():%H:%M} 常駐の処理がうまくいきませんでした: {type(exc).__name__}: {exc}")
+                    self.log = self.log[-50:]
                 time.sleep(60)
 
         self._thread = threading.Thread(target=loop, daemon=True)

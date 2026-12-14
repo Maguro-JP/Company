@@ -142,7 +142,7 @@ EVENT_TYPES_FOR_SUMMARY = ("text", "tool_call", "status", "error", "role_start",
 def read_repo_file(path: str) -> dict[str, Any]:
     target = (ROOT / path).resolve()
     try:
-        target.relative_to(ROOT)
+        target.relative_to(ROOT.resolve())
     except ValueError:
         return {"error": "リポジトリの外です"}
     if not target.is_file():

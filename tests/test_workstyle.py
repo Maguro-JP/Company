@@ -29,6 +29,10 @@ class WorkstyleTest(unittest.TestCase):
         self.assertIn("## オーナーが決めたこと", text)
         self.assertNotIn("## tidy", text)
 
+    def test_decisions_do_not_exceed_max_chars(self):
+        text = workstyle.build(max_chars=50)
+        self.assertNotIn("## オーナーが決めたこと", text)
+
     def test_digest_is_clipped_at_line_boundary(self):
         d = workstyle.skill_digest("work-style")
         self.assertIsNotNone(d)
