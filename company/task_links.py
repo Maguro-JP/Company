@@ -159,14 +159,16 @@ def _fetch(link: dict[str, Any], http: Http) -> list[dict[str, Any]]:
 
 def pull(link: dict[str, Any], http: Http = _http, tasks_path: Path | None = None) -> dict[str, Any]:
     """向こうの開いている仕事のうち、まだ帳簿に無いものを積む。"""
+    have = {(r.get("source"), r.get("ext_id")) for r in tasks._load(tasks_path, strict=True)}
     items = _fetch(link, http)
-    have = {(r.get("source"), r.get("ext_id")) for r in tasks._load(tasks_path)}
     added = 0
     for it in items:
         if (link["id"], it["ext_id"]) in have:
             continue
         row = tasks.add(it["title"], link.get("role") or "ceo", it["note"], by=link["name"],
                         priority=it["priority"], path=tasks_path)
+        if "error" in row:
+            raise RuntimeError(row["error"])
         tasks.update(row["id"], path=tasks_path, source=link["id"], ext_id=it["ext_id"])
         added += 1
     return {"link": link["id"], "seen": len(items), "added": added}

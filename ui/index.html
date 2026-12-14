@@ -1175,8 +1175,14 @@
   $('taskForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     const title = $('taskTitle').value.trim(); if (!title) return;
-    await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
+    try {
+      const response = await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
+      const result = await response.json();
+      if (!response.ok || result.error) { toast(result.error || 'タスクを追加できませんでした'); return; }
+    } catch {
+      toast('タスクを追加できませんでした'); return;
+    }
     $('taskTitle').value = ''; $('taskNight').checked = false; loadTasks();
   });
   const LINK_HINT = {

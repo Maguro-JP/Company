@@ -22,12 +22,22 @@ LABELS = {"todo": "未着手", "doing": "作業中", "done": "完了", "failed":
 _LOCK = threading.Lock()
 
 
-def _load(path: Path | None = None) -> list[dict[str, Any]]:
+class LedgerReadError(RuntimeError):
+    """既存の帳簿を読めないため、書き換えを中止する。"""
+
+
+def _load(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
     path = path or TASKS_PATH
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(rows, list):
+            raise ValueError("タスク一覧ではありません")
+        return rows
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise LedgerReadError("タスクの帳簿を読めないため、元のファイルを変更しませんでした") from exc
         return []
 
 
@@ -54,7 +64,10 @@ def add(title: str, role: str = "", note: str = "", by: str = "owner", priority:
            "by": by, "priority": max(1, min(3, int(priority))), "status": "todo",
            "created": _now(), "updated": _now(), "run_id": None, "result": ""}
     with _LOCK:
-        rows = _load(path)
+        try:
+            rows = _load(path, strict=True)
+        except LedgerReadError as exc:
+            return {"error": str(exc)}
         rows.append(row)
         _save(rows, path)
     return row
