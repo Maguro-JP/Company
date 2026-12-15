@@ -221,15 +221,16 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-017 全部の試験で、時々 1 本が落ちる（256 本のうち 1 本。6 回のうち 1 回）
 - 重さ: 軽い
-- 状態: 未修正
+- 状態: 修正済み
 - 見つけた日: 2026-12-15 09:17
 - 知った所: 自分で気づいた（2026-12-15 の検査）
 - Issue: #62
 - 症状: 全部の試験で、時々 1 本が落ちる（256 本のうち 1 本。6 回のうち 1 回）
 - 再現の手順: python3 -m unittest discover -s tests -t . を繰り返す。落ちた回は出力を末尾だけにしていて、試験の名前を取れていない。次に流すときは出力を全部ファイルに残す
-- 直したコミット:
+- 直したコミット: 06851c7
 - 修正版:
-- 直した日:
+- 直した日: 2026-12-16 08:24
+- 根拠: 控えのファイルがある状態で 12 回のうち落ちた回の出力に test_known_table_covers_current_bundle と .claude/checkpoint.md。直したあとは、控えがあっても通り、表に無い README.md では落ちる
 
 ## B-018 GET /api/files と MCP の read_file で、鍵を持つファイル（data/settings.json、task_links.json、phone.json）の中身をそのまま読める
 - 重さ: 重い
