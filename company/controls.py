@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import guard, janitor, monitor, runner, task_links, tasks
+from . import guard, janitor, monitor, paths, runner, task_links, tasks
 from .config import ROOT, load_config
 
 TASK_FUNCTIONS: list[dict[str, Any]] = [
@@ -147,6 +147,8 @@ def read_repo_file(path: str) -> dict[str, Any]:
         return {"error": "リポジトリの外です"}
     if not target.is_file():
         return {"error": f"ファイルがありません: {path}"}
+    if paths.is_key_file(target):
+        return {"error": paths.KEY_FILE_REFUSAL}
     return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
 
 

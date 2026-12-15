@@ -498,6 +498,8 @@ def read_repo_file(path: str) -> dict[str, Any]:
         raise HTTPException(403, "リポジトリの外です")
     if not target.is_file():
         raise HTTPException(404, "not found")
+    if paths.is_key_file(target):
+        raise HTTPException(403, paths.KEY_FILE_REFUSAL)
     return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
 
 

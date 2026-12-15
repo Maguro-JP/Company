@@ -124,6 +124,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/files/../../etc/passwd").status_code, 404)
         self.assertEqual(self.client.get("/api/files/company.yaml").status_code, 200)
 
+    def test_key_files_are_not_read_out(self):
+        """設定の画面が伏せる鍵を、ファイルを読む口（画面の API、MCP、役職の read_file）から読めない。"""
+        from unittest import mock
+        from company import controls
+        (self.tmp / "data").mkdir()
+        for name in ("settings.json", "task_links.json", "phone.json"):
+            (self.tmp / "data" / name).write_text('{"api_key": "sk-real-key"}', encoding="utf-8")
+        (self.tmp / ".env").write_text("TOKEN=sk-real-key", encoding="utf-8")
+        (self.tmp / "data" / "tasks.json").write_text("[]", encoding="utf-8")
+        with mock.patch.object(server, "ROOT", self.tmp), mock.patch.object(controls, "ROOT", self.tmp):
+            for path in ("data/settings.json", "data/task_links.json", "data/phone.json", ".env", "data/../data/settings.json"):
+                r = self.client.get(f"/api/files/{path}")
+                self.assertEqual(r.status_code, 403, path)
+                self.assertNotIn("sk-real-key", r.text)
+                self.assertNotIn("sk-real-key", json.dumps(controls.read_repo_file(path)))
+                self.assertNotIn("sk-real-key", toolkit.read_file({"path": path}))
+            self.assertEqual(self.client.get("/api/files/data/tasks.json").json()["content"], "[]")
+            self.assertEqual(toolkit.read_file({"path": "data/tasks.json"}), "[]")
+
     def test_ui_is_served(self):
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)

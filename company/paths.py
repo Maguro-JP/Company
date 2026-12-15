@@ -72,3 +72,17 @@ def ensure_models_dir(path: Path) -> Path:
             except OSError:
                 pass
     return path
+
+
+KEY_FILES = ("settings.json", "task_links.json", "phone.json")   # data/ の中の、鍵を持つファイル
+KEY_FILE_REFUSAL = "鍵を持つファイルなので、中身は返しません"
+
+
+def is_key_file(path: Path) -> bool:
+    """中身をそのまま外（画面、MCP、AI の文脈）に出してはいけないファイルか。
+    設定の画面は鍵を伏せて返すのに、ファイルを読む口から同じ鍵が読めては意味が無い。"""
+    name = path.name.lower()
+    if name == ".env" or name.startswith(".env."):
+        return True
+    return name in KEY_FILES and path.parent.name.lower() == "data"
+
