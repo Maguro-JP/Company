@@ -233,13 +233,13 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-018 GET /api/files と MCP の read_file で、鍵を持つファイル（data/settings.json、task_links.json、phone.json）の中身をそのまま読める
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 修正済み
 - 見つけた日: 2026-12-16 08:06
 - 知った所: Issue #51 の CO-N1
 - Issue:
 - 症状: GET /api/files と MCP の read_file で、鍵を持つファイル（data/settings.json、task_links.json、phone.json）の中身をそのまま読める
 - 再現の手順:
-- 直したコミット:
-- 修正版:
-- 直した日:
+- 直したコミット: 6226a39
+- 修正版: v0.2.7
+- 直した日: 2026-12-16 08:07
 - 担当: 親（2026-12-16 08:06）
