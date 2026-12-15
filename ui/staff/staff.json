@@ -257,5 +257,19 @@
   "name": "印影担当",
   "role": "印影の字配りを作る",
   "art": "/staff/agent-stampmaker.png"
+ },
+ {
+  "agent": "清掃員",
+  "id": "agent-janitor",
+  "name": "清掃員",
+  "role": "1 晩に 1 回、data のごみをごみ箱に移す",
+  "art": "/staff/agent-janitor.png"
+ },
+ {
+  "agent": "警備員",
+  "id": "agent-guard",
+  "name": "警備員",
+  "role": "1 時間に 1 回、鍵と開けたままの口を見回る",
+  "art": "/staff/agent-guard.png"
  }
 ]
