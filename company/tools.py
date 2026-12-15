@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from . import paths
 from .proc import hidden
 from .config import ROOT
 from .providers import ToolSpec
@@ -53,6 +54,8 @@ def read_file(args: dict[str, Any]) -> str:
         return f"ファイルが存在しません: {args['path']}"
     if path.is_dir():
         return f"ディレクトリです。list_files を使ってください: {args['path']}"
+    if paths.is_key_file(path):
+        return f"読みませんでした: {paths.KEY_FILE_REFUSAL}（{args['path']}）"
     return _clip(path.read_text(encoding="utf-8", errors="replace"))
 
 

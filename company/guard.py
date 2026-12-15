@@ -19,14 +19,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, partners, tasks
+from . import config, partners, paths, tasks
 from .proc import hidden
 
 CRITICAL = "重大"
 WARNING = "注意"
 MAX_BYTES = 1_000_000
 SKIP_DIRS = {".git", "data", "node_modules", ".claude", "tests"}
-KEY_FILES = ("settings.json", "task_links.json", "phone.json")   # data/ の中の、鍵を持つファイル
+KEY_FILES = paths.KEY_FILES   # data/ の中の、鍵を持つファイル（読む口が中身を返さない物と同じ一覧）
 PHONE_OPEN_HOURS = 24
 PHONE_FAILED = 5
 FINDINGS_MAX = 50
