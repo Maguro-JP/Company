@@ -85,4 +85,3 @@ def is_key_file(path: Path) -> bool:
     if name == ".env" or name.startswith(".env."):
         return True
     return name in KEY_FILES and path.parent.name.lower() == "data"
-
