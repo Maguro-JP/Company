@@ -110,6 +110,17 @@ class AasMcpClientTest(unittest.TestCase):
         forged = self._rpc("tools/call", {"name": "list_roles", "arguments": {}}, session="no-such-session")
         self.assertEqual(forged.status_code, 404)
 
+    def test_sessions_do_not_pile_up(self):
+        """DELETE を送らないクライアントが何度つないでも、覚えておくセッションは上限まで。使っている物は残る。"""
+        from company import mcp_http
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        mine = self.client.post("/mcp", json=init).headers["mcp-session-id"]
+        for _ in range(mcp_http.MAX_SESSIONS + 20):
+            self.client.post("/mcp", json=init)
+            self.client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "ping"}, headers={"mcp-session-id": mine})
+        self.assertLessEqual(len(mcp_http._sessions), mcp_http.MAX_SESSIONS)
+        self.assertIn(mine, mcp_http._sessions)
+
     def test_start_role_from_aas_runs_the_company(self):
         from tests.test_loop import FakeLLM
         llm = FakeLLM([{"text": "見ました"}])

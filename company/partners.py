@@ -556,7 +556,7 @@ def register_with_aas(company_mcp_url: str, config_path: Path | None = None) -> 
     current = {**current, "mcp": {**mcp, "servers": servers}}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        paths.write_text_atomic(path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
     except OSError as exc:
         return {"error": f"{path} に書けません: {exc}"}
     return {"path": str(path), "url": company_mcp_url, "changed": before != servers["company"]}

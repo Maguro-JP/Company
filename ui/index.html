@@ -788,10 +788,10 @@
     if ($('provider').value === 'builtin') loadHardware();
     loadEngines();
     const s = readSettings();
-    const q = new URLSearchParams({ provider: s.provider, base_url: s.base_url, api_key: s.api_key, context: s.context || '' });
+    const q = JSON.stringify({ provider: s.provider, base_url: s.base_url, api_key: s.api_key, context: Number(s.context) || 0 });
     $('refreshModels').disabled = true;
     try {
-      const { models, error, catalog } = await api('/api/models?' + q);
+      const { models, error, catalog } = await api('/api/models', { method: 'POST', body: q });
       if (catalog) renderCatalog(catalog);
       const current = s.model;
       $('model').innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');

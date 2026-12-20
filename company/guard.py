@@ -285,8 +285,7 @@ def patrol(now: datetime | float | None = None, root: Path | str | None = None,
             result["skipped"] = skipped
         try:
             data.mkdir(parents=True, exist_ok=True)
-            (data / "guard.json").write_text(json.dumps({"last": result, "told": sorted(told)}, ensure_ascii=False, indent=1),
-                                             encoding="utf-8")
+            paths.write_text_atomic(data / "guard.json", json.dumps({"last": result, "told": sorted(told)}, ensure_ascii=False, indent=1))
         except OSError as exc:
             result["error"] = f"guard.json: {exc}"
     return result
