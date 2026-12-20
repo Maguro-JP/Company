@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from . import paths
 from .config import DATA_DIR
 
 GENERATED_PATH = DATA_DIR / "org.generated.yaml"
@@ -89,8 +90,8 @@ def fetch(owner: str, token: str = "") -> list[dict[str, Any]]:
 def save_cache(repos: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or CACHE_PATH  # 置き場は呼ばれたときに見る（テストで差し替えるため）
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "repos": repos},
-                               ensure_ascii=False, indent=1), encoding="utf-8")
+    paths.write_text_atomic(path, json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "repos": repos},
+                                             ensure_ascii=False, indent=1))
 
 
 def load_cache(path: Path | None = None) -> dict[str, Any]:

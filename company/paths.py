@@ -85,3 +85,10 @@ def is_key_file(path: Path) -> bool:
     if name == ".env" or name.startswith(".env."):
         return True
     return name in KEY_FILES and path.parent.name.lower() == "data"
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """別名に書いてから名前を替える。書いている途中で落ちても、元のファイルが半分だけの中身にならない。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)

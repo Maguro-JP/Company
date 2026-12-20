@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import config, local_llm, runner, tasks
+from . import config, local_llm, paths, runner, tasks
 
 TMP_HOURS = 1        # 書きかけの .tmp は、書いている最中の物を避けるため 1 時間待つ
 RUNS_KEEP = 200      # 画面の履歴（runner.history）が出す件数と同じ
@@ -238,7 +238,7 @@ def sweep(now: datetime | float | None = None, data_dir: Path | str | None = Non
         if s.errors:
             result["error"] = "／".join(s.errors[:5])
         try:
-            (data / "janitor.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            paths.write_text_atomic(data / "janitor.json", json.dumps(result, ensure_ascii=False, indent=1))
         except OSError as exc:
             result["error"] = (result.get("error", "") + f"／janitor.json: {exc}").lstrip("／")
     return result
