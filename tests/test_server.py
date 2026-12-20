@@ -143,6 +143,14 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(self.client.get("/api/files/data/tasks.json").json()["content"], "[]")
             self.assertEqual(toolkit.read_file({"path": "data/tasks.json"}), "[]")
 
+    def test_models_list_takes_the_key_in_the_body(self):
+        """画面は鍵を URL のクエリに入れない（記録や履歴に残る）。本文で送って、同じ一覧が返る。"""
+        r = self.client.post("/api/models", json={"provider": "openai_compatible", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-x"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["models"], [])
+        ui = (Path(server.UI_DIR) / "index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(ui, r"URLSearchParams\([^)]*api_key")
+
     def test_ui_is_served(self):
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)

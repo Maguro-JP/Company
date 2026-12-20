@@ -162,7 +162,7 @@ def install(root: Path | None = None, parts: list[dict[str, Any]] | None = None)
                         raise OSError(f"置き場の外を指すファイルがある: {member}")
                 zf.extractall(root)
         shutil.rmtree(dl, ignore_errors=True)
-        (root / MARKER).write_text(json.dumps({"parts": [p["name"] for p in parts]}, ensure_ascii=False), encoding="utf-8")
+        paths.write_text_atomic(root / MARKER, json.dumps({"parts": [p["name"] for p in parts]}, ensure_ascii=False))
         return {"installed": True, "dir": str(root)}
     except Exception as exc:  # noqa: BLE001  # 取れなくても CPU 版で動く。理由だけ残す
         with _LOCK:

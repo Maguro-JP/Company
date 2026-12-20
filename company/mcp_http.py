@@ -31,7 +31,8 @@ def _version() -> str:
 SERVER_INFO = {"name": "company", "version": _version()}
 
 router = APIRouter()
-_sessions: set[str] = set()
+MAX_SESSIONS = 256   # 私の推測の値。同時につなぐクライアントは数個なので、十分に余る
+_sessions: dict[str, None] = {}   # 入れた順に並ぶ。DELETE を送らないクライアントの分が溜まり続けないよう、古い物から捨てる
 
 
 def _tools() -> list[dict[str, Any]]:
@@ -111,12 +112,16 @@ async def mcp_post(request: Request) -> Response:
     headers: dict[str, str] = {}
     if any(m.get("method") == "initialize" for m in messages):
         session = uuid.uuid4().hex
-        _sessions.add(session)
+        _sessions[session] = None
+        while len(_sessions) > MAX_SESSIONS:
+            _sessions.pop(next(iter(_sessions)))
     elif session and session not in _sessions:
         # 発行した id は検証する。DELETE で閉じたあとや、発行されていない id は通さない
         # （id を出さない＝セッションを使わない繋ぎ方は従来どおり受ける）
         return Response(json.dumps(_error(None, -32001, "セッションがありません。initialize からやり直してください")), status_code=404, media_type="application/json")
     if session:
+        if session in _sessions:
+            _sessions[session] = _sessions.pop(session)   # 使っている物を新しい側に回し、捨てられないようにする
         headers["mcp-session-id"] = session
 
     replies = [r for r in (handle(m) for m in messages) if r is not None]
@@ -134,5 +139,5 @@ async def mcp_get() -> Response:
 
 @router.delete("/mcp")
 async def mcp_delete(request: Request) -> Response:
-    _sessions.discard(request.headers.get("mcp-session-id") or "")
+    _sessions.pop(request.headers.get("mcp-session-id") or "", None)
     return Response(status_code=204)

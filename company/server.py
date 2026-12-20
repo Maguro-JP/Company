@@ -272,6 +272,19 @@ async def api_engines() -> dict[str, Any]:
     return {"engines": await asyncio.to_thread(engines.detect)}
 
 
+class ModelsRequest(BaseModel):
+    provider: str
+    base_url: str = ""
+    api_key: str = ""
+    context: int = 0
+
+
+@app.post("/api/models")
+def models_post(req: ModelsRequest) -> dict[str, Any]:
+    """画面はこちらを使う。鍵を URL のクエリに入れると、記録や履歴に残る。"""
+    return models(req.provider, req.base_url, req.api_key, req.context)
+
+
 @app.get("/api/models")
 def models(provider: str, base_url: str = "", api_key: str = "", context: int = 0) -> dict[str, Any]:
     if provider == "builtin":

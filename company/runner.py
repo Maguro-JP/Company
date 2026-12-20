@@ -16,7 +16,7 @@ from typing import Any
 
 from . import context as context_builder
 from . import notify
-from . import partners, workstyle
+from . import partners, paths, workstyle
 from . import tools as toolkit
 from . import config as config_module
 from .config import AGENTS_DIR, DATA_DIR, DECISIONS_DIR, Config, load_agent, load_config
@@ -197,7 +197,7 @@ class Run:
             self._cv.notify_all()
         try:
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
-            (RUNS_DIR / f"{self.id}.json").write_text(json.dumps(self.summary(), ensure_ascii=False, indent=1), encoding="utf-8")
+            paths.write_text_atomic(RUNS_DIR / f"{self.id}.json", json.dumps(self.summary(), ensure_ascii=False, indent=1))
         except OSError:
             pass
 

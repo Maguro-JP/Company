@@ -180,4 +180,12 @@ class RefreshBundledTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         known = migrate.known_hashes(root)
         missing = [str(rel) for rel, src in migrate._bundled_files(root) if migrate._sha256(src) not in known]
+        # 配るのは git に入っている物だけ。手元だけのファイル（作業の控えなど、git が無視する物）は表に無くてよい
+        try:
+            import subprocess
+            out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
+            tracked = {Path(n).as_posix() for n in out.decode("utf-8").split("\0") if n}
+            missing = [m for m in missing if Path(m).as_posix() in tracked]
+        except (OSError, subprocess.CalledProcessError):
+            pass   # git の無い所（配った先）では、置いてある物を全部見る
         self.assertEqual(missing, [], "python tools/known_bundled.py を走らせる")
