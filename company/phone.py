@@ -140,7 +140,7 @@ def page() -> str:
 
 
 # ホーム画面に入れるためのアイコンと manifest。登録の前でも渡す（iPhone はアイコンを cookie なしで取りに来る。中身に秘密は無い）
-ICON = ROOT / "ui" / "icon" / "app-256.png"
+ICON = PAGE.parent / "icon" / "app-256.png"   # ページと同じくプログラム側から読む（配布版の作業場に ui/ は無い）
 MANIFEST = {"name": "Company", "short_name": "Company", "lang": "ja", "start_url": "/", "scope": "/",
             "display": "standalone", "background_color": "#131314", "theme_color": "#131314",
             "icons": [{"src": "/icon.png", "sizes": "256x256", "type": "image/png"}]}

@@ -139,7 +139,7 @@ def build_tree(repos: list[dict[str, Any]], manual_names: set[str]) -> list[dict
 def write_generated(nodes: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or GENERATED_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump({"children": nodes}, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    paths.write_text_atomic(path, yaml.safe_dump({"children": nodes}, allow_unicode=True, sort_keys=False))
 
 
 def load_generated(path: Path | None = None) -> list[dict[str, Any]]:
