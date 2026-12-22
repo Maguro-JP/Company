@@ -16,6 +16,7 @@ from typing import Any
 
 import yaml
 
+from . import paths
 from .config import ROOT
 
 ORG_PATH = ROOT / "org.yaml"
@@ -64,7 +65,7 @@ def manual_tree(tree: dict[str, Any]) -> dict[str, Any]:
 
 
 def save(tree: dict[str, Any], path: Path = ORG_PATH) -> None:
-    path.write_text(yaml.safe_dump(manual_tree(tree), allow_unicode=True, sort_keys=False), encoding="utf-8")
+    paths.write_text_atomic(path, yaml.safe_dump(manual_tree(tree), allow_unicode=True, sort_keys=False))
 
 
 def walk(node: dict[str, Any], trail: tuple[str, ...] = ()):

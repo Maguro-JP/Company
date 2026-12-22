@@ -121,6 +121,19 @@ class AasMcpClientTest(unittest.TestCase):
         self.assertLessEqual(len(mcp_http._sessions), mcp_http.MAX_SESSIONS)
         self.assertIn(mine, mcp_http._sessions)
 
+    def test_unused_session_is_forgotten_after_a_day(self):
+        """1 日使われなかった id は忘れる。そのあと同じ id で来たら、initialize からやり直させる。"""
+        from unittest import mock
+        from company import mcp_http
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        mine = self.client.post("/mcp", json=init).headers["mcp-session-id"]
+        self.assertEqual(self.client.post("/mcp", json=ping, headers={"mcp-session-id": mine}).status_code, 200)
+        later = mcp_http.time.time() + mcp_http.SESSION_TTL + 60
+        with mock.patch.object(mcp_http.time, "time", return_value=later):
+            self.assertEqual(self.client.post("/mcp", json=ping, headers={"mcp-session-id": mine}).status_code, 404)
+        self.assertNotIn(mine, mcp_http._sessions)
+
     def test_start_role_from_aas_runs_the_company(self):
         from tests.test_loop import FakeLLM
         llm = FakeLLM([{"text": "見ました"}])

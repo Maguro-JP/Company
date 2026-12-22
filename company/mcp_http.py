@@ -10,6 +10,7 @@ AdaptiveAIStudio の MCP クライアント（src/mcp/client.ts）が話す形�
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from typing import Any
 
@@ -32,7 +33,13 @@ SERVER_INFO = {"name": "company", "version": _version()}
 
 router = APIRouter()
 MAX_SESSIONS = 256   # 私の推測の値。同時につなぐクライアントは数個なので、十分に余る
-_sessions: dict[str, None] = {}   # 入れた順に並ぶ。DELETE を送らないクライアントの分が溜まり続けないよう、古い物から捨てる
+SESSION_TTL = 24 * 60 * 60   # 私の推測の値。1 日使われなかった id は忘れる（クライアントは initialize からやり直せる）
+_sessions: dict[str, float] = {}   # id → 最後に使った時刻。使った順に並ぶ。DELETE を送らないクライアントの分が溜まり続けないよう、古い物から捨てる
+
+
+def _forget_stale(now: float) -> None:
+    for sid in [s for s, used in _sessions.items() if now - used > SESSION_TTL]:
+        _sessions.pop(sid, None)
 
 
 def _tools() -> list[dict[str, Any]]:
@@ -105,6 +112,7 @@ async def mcp_post(request: Request) -> Response:
         return Response(json.dumps(_error(None, -32700, "JSON として読めません")), status_code=400, media_type="application/json")
 
     session = request.headers.get("mcp-session-id") or ""
+    _forget_stale(time.time())
     messages = payload if isinstance(payload, list) else [payload]
     if not all(isinstance(m, dict) for m in messages):
         return Response(json.dumps(_error(None, -32600, "JSON-RPC の形ではありません")), status_code=400, media_type="application/json")
@@ -112,7 +120,7 @@ async def mcp_post(request: Request) -> Response:
     headers: dict[str, str] = {}
     if any(m.get("method") == "initialize" for m in messages):
         session = uuid.uuid4().hex
-        _sessions[session] = None
+        _sessions[session] = time.time()
         while len(_sessions) > MAX_SESSIONS:
             _sessions.pop(next(iter(_sessions)))
     elif session and session not in _sessions:
@@ -121,7 +129,8 @@ async def mcp_post(request: Request) -> Response:
         return Response(json.dumps(_error(None, -32001, "セッションがありません。initialize からやり直してください")), status_code=404, media_type="application/json")
     if session:
         if session in _sessions:
-            _sessions[session] = _sessions.pop(session)   # 使っている物を新しい側に回し、捨てられないようにする
+            _sessions.pop(session)
+            _sessions[session] = time.time()   # 使っている物を新しい側に回し、捨てられないようにする
         headers["mcp-session-id"] = session
 
     replies = [r for r in (handle(m) for m in messages) if r is not None]
