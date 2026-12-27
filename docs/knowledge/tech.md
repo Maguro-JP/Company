@@ -41,7 +41,10 @@ tools/list は list_devices、get_device、device_summary、list_links、list_si
 台帳が PostgreSQL に無い状態では `device_summary` が psycopg の接続失敗を isError で返し、
 `NETVISION_DATABASE_URL=sqlite:///...` で空の台帳を作ると `{"total": 0, ...}` と `{"sites": []}` が返った。
 役職の AI からは `netvision__device_summary` の名前で同じ道具が見える。
-AdaptiveAIStudio は手元に無く、登録（aas.config.json への書き込み）は偽の置き場でしか確かめていない。
+AdaptiveAIStudio（3ca6023、2026-12-23）で実際に通した。Company が書いた aas.config.json を AdaptiveAIStudio の自分のコード
+（`startMcpServers`）に読ませると「外のツールに繋がりました: company（25 件）」と出て、`list_roles` が役職の一覧を返した。
+確かめ直すときは `python tools/aas_link.py <AdaptiveAIStudio の置き場>`（Company を起こし、登録を書き、向こうのクライアントで呼ぶ）。
+AdaptiveAIStudio の画面から役職の AI が道具を選んで呼ぶところ（モデルを通す道）は、動かしていない。
 
 ## 大きい模型と Strata（2026-11-15）
 
