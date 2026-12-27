@@ -90,6 +90,30 @@ class RecoverOrphansTest(unittest.TestCase):
         self.assertEqual(tasks.recover_orphans({}, path=self.path), 0)
 
 
+class RegistryKeepsFewFinishedRunsTest(unittest.TestCase):
+    """社員は毎日働き続ける。終わった実行をメモリに残し続けると、出来事ごと溜まっていく。"""
+
+    def test_finished_runs_leave_memory_but_stay_readable(self):
+        import tempfile
+        from unittest import mock
+        from company import controls, runner
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "RUNS_DIR", Path(tmp)):
+            reg = runner.Registry()
+            running = reg.create("role", "ceo")
+            first = reg.create("role", "cto")
+            first.emit({"type": "final", "text": "古い実行の答え"})
+            first.finish("done")
+            for _ in range(runner.KEEP_FINISHED + 10):
+                reg.create("role", "cto").finish("done")
+            self.assertLessEqual(len(reg.all()), runner.KEEP_FINISHED + 2)
+            self.assertIs(reg.get(running.id), running)          # 動いている実行は外さない
+            self.assertIsNone(reg.get(first.id))                 # 古い終わった実行はメモリから外れる
+            self.assertIn(first.id, [r["id"] for r in reg.history(limit=1000)])   # 記録からは読める
+            with mock.patch.object(runner, "REGISTRY", reg):
+                got = controls.dispatch("get_run", {"run_id": first.id})
+            self.assertEqual(got.get("status"), "done")
+
+
 class FunctionSchemaTest(unittest.TestCase):
     """task_add / task_update の道具定義で required が properties の中に入っていた。
 

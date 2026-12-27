@@ -238,16 +238,27 @@ class Run:
         }
 
 
+KEEP_FINISHED = 50   # 私の推測の値。終わった実行をメモリに残す数（画面の続きの表示と、タスクの帳簿との突き合わせに足りる分）
+
+
 class Registry:
     def __init__(self):
         self._runs: dict[str, Run] = {}
         self._lock = threading.Lock()
+
+    def _prune(self) -> None:
+        """終わった実行を、新しい KEEP_FINISHED 件だけ残す。社員は毎日働き続けるので、残し続けると
+        出来事ごとメモリに溜まる。外した実行は、記録（data/runs）から history と load で読める。"""
+        finished = sorted((r for r in self._runs.values() if r.status != "running"), key=lambda r: r.started_at)
+        for run in finished[:max(0, len(finished) - KEEP_FINISHED)]:
+            self._runs.pop(run.id, None)
 
     def create(self, kind: str, target: str, instruction: str | None = None) -> Run:
         run = Run(id=uuid.uuid4().hex[:8], kind=kind, target=target,
                   started_at=datetime.now().isoformat(timespec="seconds"), instruction=instruction or "")
         with self._lock:
             self._runs[run.id] = run
+            self._prune()
         return run
 
     def get(self, run_id: str) -> Run | None:
