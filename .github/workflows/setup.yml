@@ -159,7 +159,14 @@ jobs:
             $m = $models.catalog | Where-Object { $_.id -eq "qwen2.5-coder-3b" }
             if ($m -and $m.downloaded) { $got = $true; break }
           }
-          if (-not $got) { throw "模型を取れない（C:\LLM\gguf に置けていない）" }
+          if (-not $got) {
+            # 取れなかった理由を残す（回線が遅いのか、途中で落ちたのか、取り先が無いのかが、題だけでは分からない）
+            $st = try { Invoke-RestMethod "$url/api/download/qwen2.5-coder-3b" | ConvertTo-Json -Compress } catch { "状態を読めない: $($_.Exception.Message)" }
+            "download-status: $st"
+            Get-ChildItem "C:\LLM\gguf" -ErrorAction SilentlyContinue | ForEach-Object { "gguf: " + $_.Name + " " + $_.Length }
+            Get-Content "$env:ProgramData\Company\logs\app.log" -Tail 20 -ErrorAction SilentlyContinue
+            throw "模型を取れない（C:\LLM\gguf に置けていない）: $st"
+          }
           "model: " + (Get-ChildItem "C:\LLM\gguf" | ForEach-Object { $_.Name + " " + $_.Length }) -join ", "
           $c = Invoke-RestMethod -Method Post "$url/api/check" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-3b"}'
           "check: " + ($c | ConvertTo-Json -Compress)

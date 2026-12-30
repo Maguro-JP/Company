@@ -164,6 +164,11 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name in ("get_run", "stop_run"):
             run = runner.REGISTRY.get(args["run_id"])
             if run is None:
+                past = runner.REGISTRY.load(args["run_id"]) if name == "get_run" else None   # メモリから外れた、終わった実行
+                if past is not None:   # 動いている実行と同じ形に絞って返す
+                    return {**past, "events": [
+                        {k: (v[:600] + "…" if isinstance(v, str) and len(v) > 600 else v) for k, v in e.items()}
+                        for e in past.get("events", []) if e.get("type") in EVENT_TYPES_FOR_SUMMARY]}
                 return {"error": f"run が見つかりません: {args['run_id']}"}
             if name == "stop_run":
                 run.stop.set()
