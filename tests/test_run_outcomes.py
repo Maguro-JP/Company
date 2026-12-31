@@ -64,7 +64,8 @@ class FailedMidwayTest(OutcomeCase):
 
     def test_error_after_narration_is_error_and_narration_is_not_the_result(self):
         """前置きと道具のあとで相手が断ったら error。前置きは画面の出来事には残し、成果には入れない。"""
-        run = self.execute([{"text": "まず読みます。", "tool": LOOK}, {"status": 401, "body": {"error": "no"}}])
+        # 400 は、やり直しても直らない失敗。鍵の誤り（401）や混雑は、帳簿が時間を置いてやり直すので、ここでは使わない
+        run = self.execute([{"text": "まず読みます。", "tool": LOOK}, {"status": 400, "body": {"error": "no"}}])
         self.assertEqual(run.status, "error")
         self.assertEqual(run.final_texts(), [])
         self.assertIn("まず読みます。", [e["text"] for e in run.events if e["type"] == "text"])
@@ -122,8 +123,8 @@ class CutOffTest(OutcomeCase):
         self.assertIn("トークン上限", row["result"])
 
     def test_error_midway_is_not_done(self):
-        """途中の失敗。"""
-        run = self.execute([{"text": "まず確認します。", "tool": LOOK}, {"status": 401, "body": {"error": "no"}}])
+        """途中の失敗（やり直しても直らない物）。"""
+        run = self.execute([{"text": "まず確認します。", "tool": LOOK}, {"status": 400, "body": {"error": "no"}}])
         self.assert_not_closed(run, "error")
 
     def test_answer_that_crosses_the_budget_is_done(self):
