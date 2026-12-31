@@ -158,7 +158,7 @@ def _probe(row: dict[str, Any]) -> tuple[bool, str]:
 
 def _tell(reason: str) -> list[dict[str, Any]]:
     """一覧そのものを読み書きできない理由を、変わったときだけ 1 行にして返す（勤務の記録に出る）。"""
-    global _told  # noqa: PLW0603
+    global _told
     if reason == _told:
         return []
     _told = reason
