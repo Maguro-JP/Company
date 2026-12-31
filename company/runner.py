@@ -33,6 +33,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "temperature": 0.2,
     "max_turns": 60,
     "max_tokens_per_run": 0,   # 1つの役職の実行あたりの入力＋出力トークン上限。0 = 無制限
+    "saved_keys": {},   # サービス（provider）ごとに覚えておく鍵。サービスを替えても前の鍵を消さず、別のサービスにも送らない
     "roles": {},         # 役職ごとの上書き {"ceo": {"provider": "...", "model": "...", "api_key": "..."}}
     "webhook_url": "",         # Slack / Discord の incoming webhook。空なら知らせない
     "notify_on": "always",     # always | error
@@ -94,6 +95,7 @@ def public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """画面と API に返す設定。鍵そのものは返さない（画面は、変えるときだけ打ち直せばよい）。
     保存した鍵を HTTP で返すと、この PC の番地に届いた相手がだれでも読めてしまう。"""
     out = dict(load_settings() if settings is None else settings)
+    out.pop("saved_keys", None)   # 覚えているだけの鍵は、画面にも API にも出さない
     if out.get("api_key"):
         out["api_key"] = KEPT
     if out.get("webhook_url"):
@@ -108,10 +110,33 @@ def public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     return out
 
 
+def saved_key_for(provider: str, settings: dict[str, Any] | None = None) -> str:
+    """そのサービスのために保存してある鍵。保存した鍵は、保存したときのサービスにだけ使う
+    （別のサービスに替えたときに前の鍵を送ると、鍵がよその会社に渡る）。無ければ空（環境変数に落ちる）。"""
+    settings = load_settings() if settings is None else settings
+    if provider == settings.get("provider"):
+        return str(settings.get("api_key") or "")
+    kept = settings.get("saved_keys")
+    return str((kept if isinstance(kept, dict) else {}).get(provider) or "")
+
+
 def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    """画面が「保存済み」の印のまま送り返した鍵を、元の値に戻す。"""
+    """画面が「保存済み」の印のまま送り返した鍵を、元の値に戻す。サービスを替える保存では、前のサービスの鍵を引き継がない。"""
     patch = dict(patch)
-    if patch.get("api_key") == KEPT:
+    old = str(current.get("provider") or "")
+    new = str(patch.get("provider") or old)
+    if new != old:
+        # 前のサービスの鍵は覚えておき（戻したら使える）、新しいサービスには、打たれた鍵か、前にそのサービス用に覚えた鍵だけを使う
+        kept = dict(current.get("saved_keys") or {}) if isinstance(current.get("saved_keys"), dict) else {}
+        if current.get("api_key"):
+            kept[old] = current["api_key"]
+        if patch.get("api_key") in (None, KEPT):
+            patch["api_key"] = kept.get(new, "")
+        kept.pop(new, None)
+        patch["saved_keys"] = kept
+        if patch.get("base_url") is None:
+            patch["base_url"] = ""   # 番地もサービスごとの物。空なら、そのサービスの既定に落ちる
+    elif patch.get("api_key") == KEPT:
         patch["api_key"] = current.get("api_key", "")
     if current.get("webhook_url") and patch.get("webhook_url") == _mask_url(str(current["webhook_url"])):
         patch["webhook_url"] = current["webhook_url"]
@@ -120,7 +145,17 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
         roles = {}
         for role, over in patch["roles"].items():
             if isinstance(over, dict) and over.get("api_key") == KEPT:
-                over = {**over, "api_key": (was.get(role) or {}).get("api_key", "")}
+                prev = was.get(role) or {}
+                same = str(over.get("provider") or new) == str(prev.get("provider") or old)   # その役職が使うサービスが変わっていないか
+                over = {**over, "api_key": prev.get("api_key", "") if same else ""}
+            roles[role] = over
+        patch["roles"] = roles
+    elif new != old:
+        # 役職の鍵で、サービスの指定が無い物は、前の全体のサービスの鍵。新しいサービスには持ち込まない
+        roles = {}
+        for role, over in (current.get("roles") or {}).items():
+            if isinstance(over, dict) and over.get("api_key") and not over.get("provider"):
+                over = {**over, "api_key": ""}
             roles[role] = over
         patch["roles"] = roles
     return patch
@@ -148,6 +183,11 @@ def settings_for_role(settings: dict[str, Any], role: str) -> dict[str, Any]:
     """役職ごとの上書きを被せる。空の値は上書きしない（「全体に従う」の意味）。"""
     merged = dict(settings)
     override = (settings.get("roles") or {}).get(role) or {}
+    provider = override.get("provider") or settings.get("provider")
+    if provider != settings.get("provider"):
+        # 役職だけ別のサービスにしたとき、全体のサービスの鍵と番地を持ち込まない（鍵がよその会社に渡り、番地は別の相手を指す）
+        merged["api_key"] = saved_key_for(str(provider), settings)
+        merged["base_url"] = ""
     for key in ROLE_OVERRIDE_KEYS:
         value = override.get(key)
         if value not in (None, ""):
