@@ -186,6 +186,102 @@ def serve(case, reply):
     return f"http://127.0.0.1:{srv.server_port}/mcp"
 
 
+class BrokenPartnerTest(unittest.TestCase):
+    """壊れた返事をする相手が 1 つあっても、理由をその相手の行に出し、ほかの相手は使える。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        for p in (mock.patch.object(partners, "builtin", return_value=[]),
+                  mock.patch.object(partners, "PARTNERS_FILE", self.dir / "partners.json")):
+            p.start()
+            self.addCleanup(p.stop)
+        script = self.dir / "fake_mcp.py"
+        script.write_text(FAKE_MCP, encoding="utf-8")
+        self.good = {"id": "ledger", "name": "台帳", "mcp": {"command": [sys.executable, "-I", str(script)], "cwd": self.tmp.name}}
+
+    def http(self, body):
+        def reply(h):
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(body)
+        return serve(self, reply)
+
+    def raw(self, data):
+        """HTTP でない返事をする口。"""
+        return serve(self, lambda h: h.wfile.write(data))
+
+    def test_broken_partner_does_not_take_the_others_down(self):
+        """HTML、配列、形の違う結果、HTTP でない返事、形の違う口のどれでも、API と道具の一覧が残る。"""
+        result = b'{"jsonrpc": "2.0", "id": 1, "result": %s}'
+        entries = {
+            "html": {"mcp": {"url": self.http(b"<html>login</html>")}},
+            "array": {"mcp": {"url": self.http(b"[1, 2]")}},
+            "error_text": {"mcp": {"url": self.http(b'{"id": 1, "error": "no"}')}},
+            "result_text": {"mcp": {"url": self.http(result % b'"ok"')}},
+            "tools_text": {"mcp": {"url": self.http(result % b'{"tools": "x"}')}},
+            "tools_noname": {"mcp": {"url": self.http(result % b'{"tools": [{}]}')}},
+            "not_http": {"mcp": {"url": self.raw(b"hello\r\n")}},
+            "bad_url": {"mcp": {"url": "ただの文"}},
+            "headers_text": {"mcp": {"url": self.http(result % b"{}"), "headers": "x"}},
+            "http_500": {"mcp": {"url": serve(self, lambda h: h.send_error(500, "down"))}},
+            "url_number": {"mcp": {"url": 5}},
+            "command_number": {"mcp": {"command": [1], "cwd": self.tmp.name}},
+        }
+        partners.save_extra([{"id": k, **v} for k, v in entries.items()] + [self.good])
+        client = TestClient(server.app, raise_server_exceptions=False)
+        listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(listed.status_code, 200)
+        self.assertIn("ledger__device_summary", [t["name"] for t in listed.json()["result"]["tools"]])
+        got = client.get("/api/partners")
+        self.assertEqual(got.status_code, 200)
+        rows = {p["id"]: p for p in got.json()["partners"]}
+        self.assertEqual(rows["ledger"]["tools"], 1)
+        for pid in entries:
+            with self.subTest(pid):
+                self.assertTrue(rows[pid].get("mcp_error"), rows[pid])
+                self.assertFalse(rows[pid]["alive"])
+        self.assertEqual(client.get("/api/org").status_code, 200)
+
+    def test_http_probe_of_a_non_http_port_is_a_reason(self):
+        """画面の口が HTTP でない返事や読めない URL でも、probe は落ちずに理由を出す。"""
+        for base in (self.raw(b"hello\r\n"), "ただの文", 5):
+            with self.subTest(base):
+                out = partners.probe({"id": "x", "http": {"base_url": base}})
+                self.assertFalse(out["alive"])
+                self.assertTrue(out["detail"])
+        out = partners.probe({"id": "x", "files": {"dir": self.tmp.name, "glob": "/abs/*"}})
+        self.assertFalse(out["alive"])
+        self.assertIn("置き場を読めません", out["detail"])
+
+    def test_malformed_entry_fields_are_dropped_with_a_reason(self):
+        """口が辞書でない項目は、既定の口を壊さず、理由つきで一覧に残る。"""
+        partners.save_extra([{"id": "a", "http": "http://127.0.0.1:9"}, {"id": ["x"]}, self.good])
+        base = {"id": "a", "name": "A", "files": {"dir": self.tmp.name}}
+        with mock.patch.object(partners, "builtin", return_value=[base]):
+            rows = {p["id"]: partners.probe(p) for p in partners.load()}
+        self.assertEqual(set(rows), {"a", "ledger"})
+        self.assertTrue(rows["a"]["alive"])
+        self.assertIn("http", rows["a"]["detail"])
+
+    def test_broken_call_result_is_a_text_for_the_role(self):
+        """道具の呼び出しの返事の形が違っても、役職には失敗の文が返り、例外で実行を落とさない。"""
+        bad = FAKE_MCP.replace('[{"type": "text", "text": json.dumps({"total": 3, "args": m["params"]["arguments"]})}]', '["x"]')
+        self.assertNotEqual(bad, FAKE_MCP)
+        (self.dir / "fake_mcp.py").write_text(bad, encoding="utf-8")
+        partners.save_extra([self.good])
+        text = partners.toolset(fresh=True)["ledger__device_summary"][1]({})
+        self.assertIn("が失敗しました", text)
+
+    def test_non_utf8_output_is_a_partner_error(self):
+        """UTF-8 でない文を返す標準入出力の相手（Windows の cp932 など）も PartnerError になる。"""
+        (self.dir / "fake_mcp.py").write_text(
+            "import sys\nsys.stdin.readline()\nsys.stdout.buffer.write(b'\\x91\\xe4\\n')\nsys.stdout.flush()\n", encoding="utf-8")
+        with self.assertRaises(partners.PartnerError):
+            partners.list_tools(self.good)
+
+
 class StdioMcpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

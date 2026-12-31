@@ -17,6 +17,7 @@ partners.json にだけ置く。
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -267,6 +268,16 @@ def company_entry(base_url: str) -> dict[str, Any]:
             "http": {"base_url": base_url, "probe": "/api/state"}, "mcp": {"url": f"{base_url}/mcp"}}
 
 
+def _well_formed(entry: dict[str, Any]) -> dict[str, Any]:
+    """口（http、mcp、files）の形が違えば、その口だけ外し、何が違ったかを shape_error に残す。
+    外してから重ねるので、既定の正しい口は消えない。"""
+    bad = [k for k in ("http", "mcp", "files") if entry.get(k) is not None and not isinstance(entry[k], dict)]
+    if not bad:
+        return entry
+    return {**{k: v for k, v in entry.items() if k not in bad},
+            "shape_error": f"設定の {'、'.join(bad)} の形が違います（オブジェクトで書きます）"}
+
+
 def load(path: Path | None = None, registry: Path | None = None) -> list[dict[str, Any]]:
     """既定に、登録簿（他のツールが自分で書いた口）と partners.json を重ねる。同じ id は後が勝つ。
     置き場は呼ばれたときに見る（テストで差し替えるため。既定引数に書くと import の時に固定される）。"""
@@ -275,15 +286,15 @@ def load(path: Path | None = None, registry: Path | None = None) -> list[dict[st
     for pid, entry in read_registry(registry).items():
         if pid == "company":
             continue  # 自分は相手ではない
-        out[pid] = {**out.get(pid, {}), **entry, "id": pid, "registered": True}
+        out[pid] = {**out.get(pid, {}), **_well_formed(entry), "id": pid, "registered": True}
     if path.exists():
         try:
-            extra = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            extra = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):  # ValueError は、JSON でないときと UTF-8 でないときの両方
             extra = []
         for p in extra if isinstance(extra, list) else []:
-            if isinstance(p, dict) and p.get("id"):
-                out[p["id"]] = {**out.get(p["id"], {}), **p}
+            if isinstance(p, dict) and p.get("id") and isinstance(p["id"], str):
+                out[p["id"]] = {**out.get(p["id"], {}), **_well_formed(p)}
     return list(out.values())
 
 
@@ -317,11 +328,11 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
     if out["planned"]:
         out["detail"] = "まだ無い（予定）"
         return out
-    http = partner.get("http")
+    web = partner.get("http")
     files = partner.get("files")
     mcp = partner.get("mcp")
-    if http and http.get("base_url"):
-        url = http["base_url"].rstrip("/") + (http.get("probe") or "/")
+    if web and web.get("base_url"):
+        url = str(web["base_url"]).rstrip("/") + str(web.get("probe") or "/")
         try:
             status, _ = _http_get(url)
             out["alive"] = status < 500
@@ -331,15 +342,21 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["detail"] = f"HTTP {exc.code} {url}"
         except (urllib.error.URLError, OSError) as exc:
             out["detail"] = f"つながりません（{url}）: {getattr(exc, 'reason', exc)}。起動しているか確かめてください"
+        except (http.client.HTTPException, ValueError) as exc:
+            out["detail"] = f"返事が読めません（{url}）: {type(exc).__name__}: {exc}"
     if files and files.get("dir"):
-        d = Path(files["dir"])
-        if d.is_dir():
-            n = len(list(d.glob(files.get("glob") or "*")))
-            out["alive"] = True
-            out["detail"] = (out["detail"] + " / " if out["detail"] else "") + f"{d}（{n} 件）"
-            out["files"] = n
-        else:
-            out["detail"] = (out["detail"] + " / " if out["detail"] else "") + f"ディレクトリがありません: {d}"
+        sep = out["detail"] + " / " if out["detail"] else ""
+        try:
+            d = Path(files["dir"])
+            if d.is_dir():
+                n = len(list(d.glob(files.get("glob") or "*")))
+                out["alive"] = True
+                out["detail"] = f"{sep}{d}（{n} 件）"
+                out["files"] = n
+            else:
+                out["detail"] = f"{sep}ディレクトリがありません: {d}"
+        except (OSError, ValueError, TypeError, NotImplementedError) as exc:  # 後ろの 3 つは dir や glob の書き方の誤り
+            out["detail"] = f"{sep}置き場を読めません（{files['dir']}）: {exc}"
     if mcp and (mcp.get("url") or (mcp.get("command") and mcp.get("cwd"))):
         try:
             tools = _list_tools_unless_silent(partner)
@@ -354,6 +371,8 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["mcp_error"] = str(exc)
     elif mcp and mcp.get("command") and not mcp.get("cwd"):
         out["mcp_error"] = "入っている場所が見つかりません（Setup.exe で入れた物、C:\\NetVision、Program Files を探しました）"
+    if partner.get("shape_error"):
+        out["detail"] = " / ".join(x for x in (out["detail"], str(partner["shape_error"])) if x)
     return out
 
 
@@ -406,10 +425,10 @@ class McpClient:
                 self._proc = subprocess.Popen(
                     cmd if isinstance(cmd, list) else str(cmd), shell=not isinstance(cmd, list),
                     cwd=self.spec.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                     start_new_session=sys.platform != "win32",
                     env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})}, **hidden())
-            except OSError as exc:
+            except (OSError, ValueError, TypeError) as exc:  # 後ろの 2 つは、command や env の形が違うとき
                 raise PartnerError(f"MCP を起こせません（{cmd}）: {exc}") from exc
             # 標準エラーは読み捨てずに末尾だけ持つ。読まないと、よく書く相手がパイプの詰まりで止まる
             self._readers = [threading.Thread(target=self._drain_err, args=(self._proc.stderr,), daemon=True)]
@@ -421,7 +440,7 @@ class McpClient:
         except BaseException:
             self._stop(force=True)  # with に入る前に落ちると __exit__ は呼ばれず、起こした処理が残る
             raise
-        self.server_info = init.get("serverInfo", {})
+        self.server_info = init.get("serverInfo") or {}
         return self
 
     def __exit__(self, exc_type: Any, *exc: Any) -> None:
@@ -505,13 +524,15 @@ class McpClient:
                 return json.loads(line)
             except json.JSONDecodeError as exc:
                 raise PartnerError(f"MCP の返事が JSON ではありません: {line[:200]}") from exc
+        if not isinstance(self.spec.get("headers") or {}, dict):
+            raise PartnerError("MCP の headers の形が違います（オブジェクトで書きます）")
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    **(self.spec.get("headers") or {})}
         if self._session:
             headers["mcp-session-id"] = self._session
-        req = urllib.request.Request(self.spec["url"], data=json.dumps(message).encode("utf-8"),
-                                     headers=headers, method="POST")
         try:
+            req = urllib.request.Request(str(self.spec["url"]), data=json.dumps(message).encode("utf-8"),
+                                         headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=limit) as resp:
                 self._session = resp.headers.get("mcp-session-id") or self._session
                 # timeout は 1 回の読み取りごとの上限なので、少しずつ送り続ける相手は合計の時間で切る
@@ -522,11 +543,17 @@ class McpClient:
                         raise PartnerTimeout(f"MCP が {method} の返事を送り終えません（時間切れ）")
                 body = raw_body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            raise PartnerError(f"MCP が HTTP {exc.code} を返しました: {exc.read()[:200]!r}") from exc
+            try:
+                why = repr(exc.read1(200))
+            except (OSError, http.client.HTTPException, ValueError) as unread:
+                why = f"（本文は読めません: {unread}）"
+            raise PartnerError(f"MCP が HTTP {exc.code} を返しました: {why}") from exc
         except (urllib.error.URLError, OSError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
                 raise PartnerTimeout(f"MCP が {method} に答えません（{self.spec['url']}、時間切れ）") from exc
             raise PartnerError(f"MCP につながりません（{self.spec['url']}）: {getattr(exc, 'reason', exc)}") from exc
+        except (http.client.HTTPException, ValueError) as exc:
+            raise PartnerError(f"MCP の返事が読めません（{self.spec['url']}）: {type(exc).__name__}: {exc}") from exc
         if "id" not in message or not body:
             return None
         if body.lstrip().startswith("event:") or body.lstrip().startswith("data:"):
@@ -535,26 +562,43 @@ class McpClient:
                 if raw.startswith("data:"):
                     body = raw[5:].strip()
                     break
-        return json.loads(body)
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise PartnerError(f"MCP の返事が JSON ではありません（{self.spec['url']}）: {body[:200]}") from exc
 
     def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._id += 1
         reply = self._send({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params})
         if reply is None:
             raise PartnerError(f"{method} に返事がありません")
+        if not isinstance(reply, dict):
+            raise PartnerError(f"{method} の返事の形が違います: {str(reply)[:200]}")
         if "error" in reply:
             err = reply["error"]
-            raise PartnerError(f"{method} が断られました: {err.get('message', err)}")
-        return reply.get("result") or {}
+            raise PartnerError(f"{method} が断られました: {err.get('message', err) if isinstance(err, dict) else err}")
+        result = reply.get("result") or {}
+        if not isinstance(result, dict):
+            raise PartnerError(f"{method} の結果の形が違います: {str(result)[:200]}")
+        return result
 
     def _notify(self, method: str) -> None:
         self._send({"jsonrpc": "2.0", "method": method})
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return list(self._request("tools/list", {}).get("tools") or [])
+        tools = self._request("tools/list", {}).get("tools") or []
+        if not isinstance(tools, list) or not all(
+                isinstance(t, dict) and isinstance(t.get("name"), str)
+                and isinstance(t.get("inputSchema") or {}, dict) for t in tools):
+            raise PartnerError(f"道具の一覧の形が違います: {str(tools)[:200]}")
+        return tools
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return self._request("tools/call", {"name": name, "arguments": args})
+        result = self._request("tools/call", {"name": name, "arguments": args})
+        content = result.get("content") or []
+        if not isinstance(content, list) or not all(isinstance(c, dict) for c in content):
+            raise PartnerError(f"{name} の結果の形が違います: {str(content)[:200]}")
+        return result
 
 
 def list_tools(partner: dict[str, Any]) -> list[dict[str, Any]]:
@@ -587,7 +631,7 @@ def call_tool(partner: dict[str, Any], name: str, args: dict[str, Any]) -> dict[
 
 
 def _text_of(result: dict[str, Any]) -> str:
-    parts = [c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text"]
+    parts = [str(c.get("text") or "") for c in result.get("content") or [] if c.get("type") == "text"]
     text = "\n".join(p for p in parts if p) or json.dumps(result, ensure_ascii=False)
     return ("（相手が失敗と言っています）\n" + text) if result.get("isError") else text
 
