@@ -157,16 +157,35 @@ def _prepare_workspace() -> None:
     workspace = paths.workspace_root()
     if workspace.resolve() != paths.APP_ROOT.resolve():
         migrate.ensure_workspace(paths.APP_ROOT, workspace)
-    if (workspace / ".git").exists() or not shutil.which("git"):
+    if not shutil.which("git"):
+        return
+    if (workspace / ".git").exists():
+        _ensure_git_name(workspace)
         return
     from company.proc import hidden  # noqa: PLC0415
     try:
         subprocess.run(["git", "init", "-q"], cwd=workspace, check=True, timeout=30, **hidden())
+        _ensure_git_name(workspace)
         subprocess.run(["git", "add", "-A"], cwd=workspace, check=True, timeout=120, **hidden())
         subprocess.run(["git", "-c", "user.name=Company", "-c", "user.email=company@localhost",
                         "commit", "-q", "-m", "作業場の初期状態"], cwd=workspace, check=True, timeout=120, **hidden())
     except (subprocess.SubprocessError, OSError):
         pass
+
+
+def _ensure_git_name(workspace: Path) -> None:
+    """git の名前が未設定の PC では、社員のコミットが「Please tell me who you are」で必ず失敗する。
+    未設定の項目だけを作業場の中の設定に入れる。オーナーが決めた名前と、PC 全体の設定は変えない。"""
+    import subprocess  # noqa: PLC0415
+
+    from company.proc import hidden  # noqa: PLC0415
+    try:
+        for key, value in (("user.name", "Company"), ("user.email", "company@localhost")):
+            got = subprocess.run(["git", "config", "--get", key], cwd=workspace, capture_output=True, timeout=30, **hidden())
+            if got.returncode == 1:   # 1 は「その項目が無い」。ほかの失敗（設定が壊れている等）では書かない
+                subprocess.run(["git", "config", "--local", key, value], cwd=workspace, check=True, timeout=30, **hidden())
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"作業場の git に名前を入れられませんでした: {exc}", file=sys.stderr)
 
 
 def _open_window(url: str) -> bool:

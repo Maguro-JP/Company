@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -104,6 +105,46 @@ class WorkspaceLockTest(unittest.TestCase):
                 self.assertEqual(opened.called, not argv)
                 self.assertEqual(browsed.called, browser)
                 (browsed if browser else opened).assert_called_with(url)
+
+
+@unittest.skipUnless(shutil.which("git"), "git が無い")
+class WorkspaceGitNameTest(unittest.TestCase):
+    """git の名前を設定していない PC でも、作業場で社員がコミットできる。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "ws"
+        self.config = Path(tmp.name) / "gitconfig"
+        self.config.write_text("", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(COMPANY_HOME=str(self.home), GIT_CONFIG_GLOBAL=str(self.config), GIT_CONFIG_NOSYSTEM="1")
+        patch = mock.patch.dict("os.environ", env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _git(self, *args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=self.home, capture_output=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def _commit(self) -> str:
+        self._git("commit", "-q", "--allow-empty", "-m", "社員のコミット")
+        return self._git("log", "-1", "--format=%an <%ae>")
+
+    def test_new_and_existing_workspace_can_commit(self):
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Company <company@localhost>")
+        self._git("config", "--local", "--unset", "user.name")   # 前の版が作った作業場の形
+        self._git("config", "--local", "--unset", "user.email")
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Company <company@localhost>")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "")   # 利用者の全体の設定は書き換えない
+
+    def test_owner_name_is_kept(self):
+        self.config.write_text("[user]\n\tname = Owner\n\temail = owner@example.invalid\n", encoding="utf-8")
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Owner <owner@example.invalid>")
 
 
 class SecondStartTest(unittest.TestCase):
