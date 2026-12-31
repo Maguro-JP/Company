@@ -98,5 +98,40 @@ class FailedMidwayTest(OutcomeCase):
         self.assertTrue(any("no such engine" in e["text"] for e in run.events if e["type"] == "error"))
 
 
+class CutOffTest(OutcomeCase):
+    """life-3: 打ち切られた実行を完了にせず、外の仕事を閉じに行かない。書けた文は結果に残す。"""
+
+    def assert_not_closed(self, run, reason):
+        ends = [e["reason"] for e in run.events if e["type"] == "role_end"]
+        self.assertEqual(ends, [reason])
+        row, pushed = self.sync_task(run)
+        self.assertEqual((run.status, row["status"], pushed), ("error", "failed", 0))
+        return row
+
+    def test_turn_limit_keeps_the_text_but_is_not_done(self):
+        """ターン上限。前置きがあっても最後の答えを書かせ、その文は残すが、完了にはしない。"""
+        run = self.execute([{"text": "まず確認します。", "tool": LOOK}, {"text": "途中までの答えです。"}], max_turns=1)
+        row = self.assert_not_closed(run, "max_turns")
+        self.assertEqual(row["result"], "途中までの答えです。")
+        self.assertTrue(any("ターン上限" in e["text"] for e in run.events if e["type"] == "error"))
+
+    def test_token_budget_is_not_done(self):
+        """トークン上限（偽サーバーは 1 ターン 15）。道具の途中で止まったら完了にせず、理由を結果に出す。"""
+        run = self.execute([{"text": "まず確認します。", "tool": LOOK}], max_tokens_per_run=10)
+        row = self.assert_not_closed(run, "budget")
+        self.assertIn("トークン上限", row["result"])
+
+    def test_error_midway_is_not_done(self):
+        """途中の失敗。"""
+        run = self.execute([{"text": "まず確認します。", "tool": LOOK}, {"status": 401, "body": {"error": "no"}}])
+        self.assert_not_closed(run, "error")
+
+    def test_answer_that_crosses_the_budget_is_done(self):
+        """答えまで書き終えたターンで上限を超えただけなら、終わった仕事なので完了にして向こうも閉じる。"""
+        run = self.execute([{"text": "答えです。"}], max_tokens_per_run=10)
+        row, pushed = self.sync_task(run)
+        self.assertEqual((run.status, row["status"], pushed), ("done", "done", 1))
+
+
 if __name__ == "__main__":
     unittest.main()

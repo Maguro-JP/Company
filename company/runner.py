@@ -470,6 +470,13 @@ def write_record(config: Config, cadence: str, reports: list[tuple[str, str]]) -
     return path
 
 
+# 打ち切った理由。画面とタスクの結果に出す
+CUT_OFF_TEXT = {
+    "max_turns": "ターン上限に達して途中で止まったので、完了にしません。続けるには、設定の最大ターン数を増やしてください。",
+    "budget": "トークン上限に達して途中で止まったので、完了にしません。続けるには、設定のトークン上限を増やしてください。",
+}
+
+
 def _execute(run: Run, roles: list[str], cadence: str, instruction: str | None) -> None:
     try:
         config = load_config()
@@ -490,9 +497,14 @@ def _execute(run: Run, roles: list[str], cadence: str, instruction: str | None) 
             if result.stopped_reason == "stopped":
                 status = "stopped"
                 break
-            if result.stopped_reason == "error":
-                # 途中で落ちたのに「完了」と記録すると、やっていない仕事のタスクが完了になる
+            if result.stopped_reason != "done":
+                # 途中で落ちた・打ち切られたのに「完了」と記録すると、やっていない仕事のタスクが完了になり、
+                # 外から来た仕事は向こうの Issue まで閉じる。書けた文は捨てずに、通知と結果に残す
                 status = "error"
+                if result.stopped_reason in CUT_OFF_TEXT:
+                    run.emit({"type": "error", "role": role, "text": CUT_OFF_TEXT[result.stopped_reason]})
+                if result.final_text:
+                    reports.append((load_agent(role).title, result.final_text))
                 break
             reports.append((load_agent(role).title, result.final_text))
         if reports and run.kind == "cycle" and status == "done":
