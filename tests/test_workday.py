@@ -88,6 +88,7 @@ class CadenceTest(unittest.TestCase):
              mock.patch.object(workday.tasks, "sync", lambda reg: None), \
              mock.patch.object(workday.guard, "patrol", lambda now: {"findings": []}), \
              mock.patch.object(workday, "_adopted", lambda: []), \
+             mock.patch.object(workday.Workday, "_prepare_model", lambda self, now: None), \
              mock.patch.object(workday, "next_job", lambda *a, **k: None):
             for i in range(29):
                 w.tick()
@@ -166,6 +167,111 @@ class BrokenLedgerTest(CompanyCase):
         path.write_text(json.dumps(rows), encoding="utf-8")
         self.work(4)
         self.assertEqual([self.task(t["id"])["status"] for t in (a, b)], ["done", "done"])
+
+
+class FakeDownloads:
+    """local_llm.DOWNLOADS の代わり。本物のモデルは取りに行かず、頼まれた物と進み具合だけを持つ。"""
+
+    def __init__(self):
+        self.asked = []
+
+    def status(self, model_id):
+        d = next((d for d in self.asked if d.model_id == model_id and not d.finished), None)
+        return d.as_dict() if d else None
+
+    def start(self, model_id):
+        self.asked.append(workday.local_llm.Download(model_id=model_id, total=100))
+        return self.asked[-1]
+
+
+class ModelReadyTest(CompanyCase):
+    """AI のモデルが使えない間は仕事を始めず、最初の起動では自分でモデルを用意する（dist-5）。"""
+
+    settings = {"provider": "builtin", "model": ""}
+    MODEL = "qwen2.5-0.5b"
+
+    def setUp(self):
+        super().setUp()
+        self.downloads = FakeDownloads()
+        self.free = 10 ** 12
+        mock.patch.object(workday.local_llm, "MODELS_DIR", self.tmp / "models").start()
+        mock.patch.object(workday.local_llm, "DOWNLOADS", self.downloads).start()
+        mock.patch.object(workday.local_llm, "recommended", lambda *a: self.MODEL).start()
+        mock.patch.object(workday.shutil, "disk_usage", lambda path: mock.Mock(free=self.free)).start()
+
+    def finish(self):
+        workday.local_llm.model_path(self.MODEL).write_bytes(b"GGUF")
+        self.downloads.asked[-1].finished = True
+
+    def test_nothing_is_started_or_failed_while_the_model_is_missing(self):
+        """モデルの無いまま 1 日回しても、タスクは未着手のままで、「始めました」も書かれず、理由が state に出る。"""
+        t = workday.tasks.add("先に積んだ仕事")
+        self.work(23)
+        self.assertEqual(self.task(t["id"])["status"], "todo")
+        self.assertEqual(self.started, [])
+        self.assertNotIn("始めました", "".join(self.w.log))
+        self.assertTrue(self.w.status()["state"].startswith("AI の準備待ち（"), self.w.status()["state"])
+
+    def test_first_start_gets_the_recommended_model_and_then_works(self):
+        """最初の起動では、勧めるモデルを 1 回だけ取り始め、取り終えたら設定に入れて、積まれた仕事を片付ける。"""
+        t = workday.tasks.add("先に積んだ仕事")
+        self.w.tick()
+        self.downloads.asked[0].done = 34
+        self.now += timedelta(minutes=1)
+        self.w.tick()
+        self.assertEqual([d.model_id for d in self.downloads.asked], [self.MODEL])
+        self.assertIn("34%", self.w.status()["state"])
+        self.finish()
+        self.work(4)
+        self.assertEqual(workday.runner.load_settings()["model"], self.MODEL)
+        self.assertEqual(self.task(t["id"])["status"], "done")
+        self.assertEqual(len(self.downloads.asked), 1)
+
+    def test_small_disk_is_told_and_nothing_is_fetched(self):
+        """空きがモデルの大きさの 2 倍より少ないときは、取らずに、空きが足りないことを state に出す。"""
+        self.free = 491400032 * 2 - 1
+        self.w.tick()
+        self.assertEqual(self.downloads.asked, [])
+        self.assertRegex(self.w.status()["state"], "^AI の準備待ち（.*空き")
+
+    def test_failed_download_is_told_and_tried_again_later(self):
+        """取るのに失敗したら、理由を出して待ち、すぐには繰り返さず、時間を置いて取り直す。"""
+        self.w.tick()
+        self.downloads.asked[0].error, self.downloads.asked[0].finished = "回線が切れました", True
+        for _ in range(3):
+            self.now += timedelta(minutes=1)
+            self.w.tick()
+        self.assertEqual(len(self.downloads.asked), 1)
+        self.assertIn("回線が切れました", self.w.status()["state"])
+        self.now += timedelta(minutes=workday.MODEL_RETRY_MINUTES)
+        self.w.tick()
+        self.assertEqual(len(self.downloads.asked), 2)
+
+    def test_owner_choice_wins_over_the_automatic_model(self):
+        """取っている間にオーナーが別の AI を選んだら、取り終えても設定を書き換えず、選んだ AI で働く。"""
+        self.w.tick()
+        workday.runner.save_settings({"provider": "openai_compatible", "model": "mine"})
+        self.finish()
+        self.work(1)
+        saved = workday.runner.load_settings()
+        self.assertEqual((saved["provider"], saved["model"]), ("openai_compatible", "mine"))
+        self.assertTrue(self.started)
+
+    def test_already_taken_model_is_not_fetched_again(self):
+        """モデルを既に取り込んでいる機械では、別のモデルを勝手に取らない。"""
+        (self.tmp / "models").mkdir()
+        (self.tmp / "models" / "own.gguf").write_bytes(b"GGUF")
+        self.w.tick()
+        self.assertEqual(self.downloads.asked, [])
+        self.assertTrue(self.w.status()["state"].startswith("AI の準備待ち（"))
+
+    def test_role_with_its_own_ai_keeps_working(self):
+        """全体のモデルが空でも、自分の AI を選んである役職の仕事は進み、モデルも勝手に取らない。"""
+        workday.runner.save_settings({"roles": {"builder": {"provider": "openai_compatible", "model": "m"}}})
+        mine, other = workday.tasks.add("作る", role="builder"), workday.tasks.add("決める", role="ceo")
+        self.work(4)
+        self.assertEqual((self.task(mine["id"])["status"], self.task(other["id"])["status"]), ("done", "todo"))
+        self.assertEqual(self.downloads.asked, [])
 
 
 if __name__ == "__main__":

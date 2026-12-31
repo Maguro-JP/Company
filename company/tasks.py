@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import DATA_DIR
 
@@ -188,9 +188,11 @@ def remove(task_id: str, path: Path | None = None) -> dict[str, Any]:
     return {"removed": task_id}
 
 
-def next_todo(path: Path | None = None, night: bool = False) -> dict[str, Any] | None:
-    """昼は「夜に回す」以外を、夜は「夜に回す」と急ぎ（トラブル）を拾う。急ぎは昼も夜も先に拾う。"""
-    todo = listing("todo", path=path)
+def next_todo(path: Path | None = None, night: bool = False,
+              ok: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+    """昼は「夜に回す」以外を、夜は「夜に回す」と急ぎ（トラブル）を拾う。急ぎは昼も夜も先に拾う。
+    ok を渡すと、今は始められない仕事（担当の AI が使えないなど）を飛ばす。"""
+    todo = [t for t in listing("todo", path=path) if ok is None or ok(t)]
     if night:
         todo = [t for t in todo if t.get("night") or t["priority"] == 1]
     else:
@@ -198,8 +200,9 @@ def next_todo(path: Path | None = None, night: bool = False) -> dict[str, Any] |
     return todo[0] if todo else None
 
 
-def urgent(path: Path | None = None) -> dict[str, Any] | None:
-    u = [t for t in listing("todo", path=path) if t["priority"] == 1 and t.get("kind") == "トラブル"]
+def urgent(path: Path | None = None, ok: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+    u = [t for t in listing("todo", path=path)
+         if t["priority"] == 1 and t.get("kind") == "トラブル" and (ok is None or ok(t))]
     return u[0] if u else None
 
 
