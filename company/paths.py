@@ -74,10 +74,10 @@ def ensure_models_dir(path: Path) -> Path:
     return path
 
 
-KEY_FILES = ("settings.json", "task_links.json", "phone.json")   # data/ の中の、鍵を持つファイル
+KEY_FILES = ("settings.json", "task_links.json", "phone.json", "partners.json")   # data/ の中の、鍵を持つファイル（partners.json は、足した MCP のサービスのトークンを持つ）
 # 作業場の git に入れない物。社員は git add -A でコミットするので、ここに無い物は履歴に入る。
-# 鍵を持つ物: KEY_FILES に加えて、つなぎ先の Authorization が入る partners.json と、鍵のファイルの書きかけ（.tmp）
-KEY_IGNORE = (*(f"data/{name}" for name in KEY_FILES), "data/partners.json", "data/*.tmp", ".env")
+# 鍵を持つ物: KEY_FILES（つなぎ先の Authorization が入る partners.json を含む）と、鍵のファイルの書きかけ（.tmp）
+KEY_IGNORE = (*(f"data/{name}" for name in KEY_FILES), "data/*.tmp", ".env")
 # 後ろは、リポジトリの .gitignore にある記録と、配布版だけにできる物
 WORKSPACE_IGNORE = (
     *KEY_IGNORE, "data/models/", "data/runs.csv", "data/org.generated.yaml", "data/repos.json", "data/runs/",

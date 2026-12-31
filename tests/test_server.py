@@ -129,12 +129,12 @@ class ServerTest(unittest.TestCase):
         from unittest import mock
         from company import controls
         (self.tmp / "data").mkdir()
-        for name in ("settings.json", "task_links.json", "phone.json"):
+        for name in ("settings.json", "task_links.json", "phone.json", "partners.json"):
             (self.tmp / "data" / name).write_text('{"api_key": "sk-real-key"}', encoding="utf-8")
         (self.tmp / ".env").write_text("TOKEN=sk-real-key", encoding="utf-8")
         (self.tmp / "data" / "tasks.json").write_text("[]", encoding="utf-8")
         with mock.patch.object(server, "ROOT", self.tmp), mock.patch.object(controls, "ROOT", self.tmp):
-            for path in ("data/settings.json", "data/task_links.json", "data/phone.json", ".env", "data/../data/settings.json"):
+            for path in ("data/settings.json", "data/task_links.json", "data/phone.json", "data/partners.json", ".env", "data/../data/settings.json"):
                 r = self.client.get(f"/api/files/{path}")
                 self.assertEqual(r.status_code, 403, path)
                 self.assertNotIn("sk-real-key", r.text)

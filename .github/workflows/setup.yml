@@ -150,7 +150,7 @@ jobs:
           $bmp.Save("$env:GITHUB_WORKSPACE\window.png")
           # ここから先が「本当に動くか」。入って開くだけでは分からない（ユーザーの機械では開いても動かなかった）
           $json = @{ "Content-Type" = "application/json" }
-          Invoke-RestMethod -Method Post "$url/api/settings" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-3b","max_turns":4,"context":4096,"gpu_layers":0}' | Out-Null
+          Invoke-RestMethod -Method Post "$url/api/settings" -Headers $json -Body '{"provider":"builtin","model":"qwen2.5-coder-3b","max_turns":8,"context":4096,"gpu_layers":0}' | Out-Null
           Invoke-RestMethod -Method Post "$url/api/download" -Headers $json -Body '{"model_id":"qwen2.5-coder-3b"}' | Out-Null
           $got = $false
           foreach ($i in 1..180) {
