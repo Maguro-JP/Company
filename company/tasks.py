@@ -83,22 +83,27 @@ def _repair(row: dict[str, Any]) -> dict[str, Any]:
     """帳簿の 1 行を、読む側が当てにしている型に揃える。
 
     前の版は update で型を見ずに保存したので、優先度が文字の行などが帳簿に残っている。1 行のために
-    一覧も勤務も止まり、画面から消すこともできなくなるので、読むときに直す（次の保存で帳簿も直る）。"""
+    一覧も勤務も止まり、画面から消すこともできなくなるので、読むときに直す（次の保存で帳簿も直る）。
+    無くても困らない欄は足さない。清掃が、片付けた行を元の形のまま記録に残せるようにするため。"""
     fixed = dict(row)
     try:
         fixed["priority"] = _number(row.get("priority"))
     except ValueError:
         fixed["priority"] = 2
     for key in ("title", "note", "result", "created", "updated", "by"):
+        if key not in row and key not in ("title", "created"):
+            continue
         value = row.get(key)
         fixed[key] = value if isinstance(value, str) else "" if value is None else str(value)
     fixed["title"] = fixed["title"] or "（題が読めません）"
-    fixed["kind"] = row["kind"] if isinstance(row.get("kind"), str) and row["kind"] in KINDS else "その他"
-    fixed["role"] = row["role"] if isinstance(row.get("role"), str) and row["role"] else KINDS[fixed["kind"]]
+    if "kind" in row and not (isinstance(row["kind"], str) and row["kind"] in KINDS):
+        fixed["kind"] = "その他"
+    if "role" in row and not (isinstance(row["role"], str) and row["role"]):
+        del fixed["role"]   # 読む側（listing）が、種類の既定の担当を入れる
     if not (isinstance(row.get("status"), str) and row["status"] in STATUSES):
         # 済んだ仕事かもしれないので、未着手に戻してやり直させない。オーナーが見て決められる「うまくいかず」にする
         fixed["status"] = "failed"
-        fixed["result"] = fixed["result"] or "帳簿の状態が読めませんでした"
+        fixed["result"] = fixed.get("result") or "帳簿の状態が読めませんでした"
     if not (row.get("run_id") is None or isinstance(row["run_id"], str)):
         fixed["run_id"] = None
     if "tries" in row and (isinstance(row["tries"], bool) or not isinstance(row["tries"], int)):
@@ -203,6 +208,8 @@ def add(title: str, role: str = "", note: str = "", by: str = "owner", priority:
 
 def listing(status: str | None = None, role: str | None = None, path: Path | None = None) -> list[dict[str, Any]]:
     rows = _load(path)
+    for r in rows:
+        r.setdefault("role", KINDS[r.get("kind", "その他")])
     if status:
         rows = [r for r in rows if r["status"] == status]
     if role:
