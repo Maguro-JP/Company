@@ -114,5 +114,51 @@ class AutonomyGuardTest(unittest.TestCase):
         self.assertEqual(out, "ran")
 
 
+class WriteFileGuardTest(unittest.TestCase):
+    """write_file は、言い間違いの 1 回でオーナーの物を消さない。
+
+    小さいモデルは、content を付け忘れたり、名前を間違えたり、空で送ったりする。そのたびに既にあるファイルが
+    0 バイトになると、コミットしていない資料やコードは戻せない。鍵を持つファイルは、読むのと同じく書くのも断る。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._root = toolkit.ROOT
+        toolkit.ROOT = self.tmp
+        self.addCleanup(setattr, toolkit, "ROOT", self._root)
+        self.keep = self.tmp / "product" / "keep.py"
+        self.keep.parent.mkdir(parents=True)
+        self.keep.write_text("print('大事な中身')\n", encoding="utf-8")
+
+    def test_missing_content_does_not_touch_the_file(self):
+        for args in ({"path": "product/keep.py"}, {"path": "product/keep.py", "text": "x"}, {"path": "product/keep.py", "content": None}):
+            out = toolkit.write_file(args)
+            self.assertIn("書き換えていません", out, args)
+            self.assertEqual(self.keep.read_text(encoding="utf-8"), "print('大事な中身')\n", args)
+
+    def test_empty_content_does_not_wipe_an_existing_file_but_can_make_a_new_one(self):
+        out = toolkit.write_file({"path": "product/keep.py", "content": ""})
+        self.assertIn("書き換えていません", out)
+        self.assertEqual(self.keep.read_text(encoding="utf-8"), "print('大事な中身')\n")
+        self.assertIn("書き込みました", toolkit.write_file({"path": "product/__init__.py", "content": ""}))
+        self.assertEqual((self.tmp / "product" / "__init__.py").read_text(encoding="utf-8"), "")
+
+    def test_key_files_are_not_written(self):
+        (self.tmp / "data").mkdir()
+        secret = self.tmp / "data" / "settings.json"
+        secret.write_text('{"api_key": "sk-real"}', encoding="utf-8")
+        for path in ("data/settings.json", "data/task_links.json", ".env"):
+            out = toolkit.write_file({"path": path, "content": "{}"})
+            self.assertIn("書き換えていません", out, path)
+        self.assertEqual(secret.read_text(encoding="utf-8"), '{"api_key": "sk-real"}')
+        self.assertFalse((self.tmp / ".env").exists())
+
+    def test_normal_write_still_works_and_leaves_no_temp_file(self):
+        out = toolkit.write_file({"path": "product/new.py", "content": "x = 1\n"})
+        self.assertIn("書き込みました", out)
+        self.assertEqual((self.tmp / "product" / "new.py").read_bytes(), b"x = 1\n")   # 改行は LF のまま（Windows でも）
+        self.assertEqual(sorted(p.name for p in (self.tmp / "product").iterdir()), ["keep.py", "new.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
