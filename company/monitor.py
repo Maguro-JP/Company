@@ -1,7 +1,8 @@
 """監視。オーナーが「見ておいて」と頼んだ所を、日勤も夜勤も 5 分おきに見る。
 
 落ちたら、その場で急ぎのトラブル対応のタスクを ops に積む（勤務中の社員は休憩中でも急ぎを先に拾う）。
-同じ障害でタスクを積み続けないよう、正常 → 異常に変わったときだけ積み、戻ったら戻ったと記録する。
+同じ障害でタスクを積み続けないよう、続けて落ちて異常に変わったときだけ積み、戻ったら戻ったと記録する。
+外の監視先の全部に同時につながらないときは、監視先の数だけ積まず、回線の問題として 1 件にまとめる。
 見る相手は URL（HTTP の応答）と、つないだ自社のツール（partners の疎通）。
 """
 from __future__ import annotations
@@ -23,6 +24,13 @@ from .config import DATA_DIR
 WATCHES_PATH = DATA_DIR / "watches.json"
 INTERVAL_MIN = 5
 TIMEOUT = 10
+# 続けて何回失敗したら落ちたとするか。推測の値。1 回だと回線の一瞬の途切れやスリープ明けで急ぎのタスクが積まれ、
+# 多いと本物の障害に気づくのが 1 回につき INTERVAL_MIN 分ずつ遅れる
+FAILS_TO_DOWN = 2
+# 外の監視先が何件以上、全部つながらなければ回線の問題とみるか。推測の値。1 件だけでは相手の障害と区別できない
+LINE_MIN = 2
+NO_CONNECT = "つながりません"
+LINE_TITLE = "トラブル対応: 外の監視先のどこにもつながりません（回線の問題かもしれません）"
 _LOCK = threading.Lock()
 _told = ""  # check_all が最後に知らせた、一覧を読み書きできない理由。5 分おきに同じ行を積まないために覚える
 
@@ -133,7 +141,7 @@ def _probe_url(url: str) -> tuple[bool, str]:
     except urllib.error.HTTPError as exc:
         return False, f"HTTP {exc.code}"
     except (urllib.error.URLError, OSError) as exc:
-        return False, f"つながりません: {getattr(exc, 'reason', exc)}"
+        return False, f"{NO_CONNECT}: {getattr(exc, 'reason', exc)}"
     except (http.client.HTTPException, ValueError) as exc:
         return False, f"返事が HTTP の形ではありません: {type(exc).__name__} {exc}"
 
@@ -187,11 +195,42 @@ def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path
     return changed
 
 
+def _is_outside(row: dict[str, Any]) -> bool:
+    """回線を通って見に行く監視先か。自分のパソコンの中と、つないだツールは、回線が切れても見えるので数えない。"""
+    if row.get("kind") != "url":
+        return False
+    try:
+        host = urllib.parse.urlsplit(row["target"]).hostname or ""
+    except ValueError:
+        return False
+    return bool(host) and host not in ("localhost", "::1") and not host.startswith("127.")
+
+
+def _add_task(title: str, note: str, priority: int, tasks_path: Path | None, same: str = "") -> str:
+    """タスクを積む。片付いていない同じ種類のタスク（題の頭と、note の頭の監視先が同じ物）があれば積まない。
+
+    積めなかったときは理由を返す。呼ぶ側は状態を変えずに残し、次の確認でもう一度積む。
+    """
+    head = title.split(":")[0]
+    try:
+        for t in tasks.listing(path=tasks_path):
+            if t["status"] in ("todo", "doing") and t.get("by") == "監視" and \
+                    (t["title"] == title or (same and t["title"].startswith(head) and t.get("note", "").startswith(same))):
+                return ""
+        res = tasks.add(title, role="ops", by="監視", priority=priority, kind="トラブル", note=note, path=tasks_path)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return str(res.get("error") or "")
+
+
 def _apply(rows: list[dict[str, Any]], results: dict[str, tuple[bool, str]],
            tasks_path: Path | None) -> list[dict[str, Any]]:
-    """確かめた結果を行に反映し、変わった行を返す。"""
+    """確かめた結果を行に反映し、変わった行を返す。行の line は、回線の問題としてまとめた印。"""
     changed = []
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    outside = [r for r in rows if r["id"] in results and _is_outside(r)]
+    lost = [r for r in outside if not results[r["id"]][0] and results[r["id"]][1].startswith(NO_CONNECT)]
+    lost_ids = {r["id"] for r in lost} if len(outside) >= LINE_MIN and len(lost) == len(outside) else set()
     for row in rows:
         if row["id"] not in results:
             continue
@@ -199,16 +238,33 @@ def _apply(rows: list[dict[str, Any]], results: dict[str, tuple[bool, str]],
         new = "ok" if ok else "down"
         row["checked"], row["detail"] = now, detail
         row.setdefault("name", row["target"])
-        if new == row.get("status"):
+        row["fails"] = 0 if ok else row.get("fails", 0) + 1
+        before, by_line = row.get("status"), bool(row.get("line"))
+        in_line = row["id"] in lost_ids
+        # 回線の問題としてまとめた行が、回線が戻っても落ちたままなら、その監視先の障害として積み直す
+        if new == before and not (new == "down" and by_line and not in_line):
             continue
-        before, row["status"], row["since"] = row.get("status"), new, now
-        changed.append(row)
-        if new == "down":
-            tasks.add(f"トラブル対応: {row['name']} が落ちています", role="ops", by="監視", priority=1, kind="トラブル",
-                      note=f"{row['target']} を見たところ「{detail}」でした。原因を調べ、直せるものは直し、"
-                           "直せないものは何が要るかを書いてください。", path=tasks_path)
-        elif before == "down":
-            tasks.add(f"復旧の確認: {row['name']} が戻りました", role="ops", by="監視", priority=3, kind="トラブル",
-                      note=f"{row['target']} が {detail} に戻りました。原因と再発を防ぐ手を 3 行で残してください。",
-                      path=tasks_path)
+        if new == "down" and before != "down" and row["fails"] < FAILS_TO_DOWN:
+            row["detail"] = f"{detail}（{row['fails']} 回目の失敗。続けて {FAILS_TO_DOWN} 回失敗したら落ちたとします）"
+            continue
+        error = ""
+        if new == "down" and in_line:
+            error = _add_task(LINE_TITLE, "外の監視先の全部に、同時につながりませんでした。まずこのパソコンの回線を確かめ、"
+                              "回線が正常なら監視先の側を調べてください。\n" + "\n".join(r["target"] for r in lost),
+                              1, tasks_path)
+        elif new == "down":
+            error = _add_task(f"トラブル対応: {row['name']} が落ちています",
+                              f"{row['target']} を見たところ「{detail}」でした。原因を調べ、直せるものは直し、"
+                              "直せないものは何が要るかを書いてください。", 1, tasks_path, same=f"{row['target']} を見たところ")
+        elif before == "down" and not by_line:
+            error = _add_task(f"復旧の確認: {row['name']} が戻りました",
+                              f"{row['target']} が {detail} に戻りました。原因と再発を防ぐ手を 3 行で残してください。",
+                              3, tasks_path, same=f"{row['target']} が ")
+        if error:
+            row["detail"] = f"{detail}（タスクを積めませんでした: {error}）"
+            continue
+        row["line"] = in_line
+        if new != before:
+            row["status"], row["since"] = new, now
+            changed.append(row)
     return changed

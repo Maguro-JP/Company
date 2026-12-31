@@ -33,6 +33,8 @@ class MonitorTest(unittest.TestCase):
         monitor.check_all(probe)
         self.assertEqual(tasks.listing(), [])
         state["ok"] = False
+        self.assertEqual(monitor.check_all(probe), [])  # 1 回だけの失敗は、回線の途切れかもしれないので積まない
+        self.assertEqual(tasks.listing(), [])
         self.assertEqual(len(monitor.check_all(probe)), 1)
         monitor.check_all(probe)  # 落ちたままでは積み増さない
         rows = tasks.listing()
@@ -130,6 +132,58 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual([(r["target"], r["status"]) for r in monitor.listing()],
                          [("https://a.example.test/", "ok"), ("https://c.example.test/", "unknown")])
         self.assertFalse([t for t in tasks.listing()[before:] if "b.example" in t["title"]])
+
+    def _rounds(self, probe, times=monitor.FAILS_TO_DOWN):
+        for _ in range(times):
+            monitor.check_all(probe)
+
+    def test_flapping_does_not_pile_up_tasks(self):
+        """落ちたり戻ったりを繰り返しても、片付いていない同じ監視先のタスクがあれば積み増さない。片付いたあとの障害は積む。"""
+        monitor.add("https://a.example.test/", "本番")
+        down, up = (lambda row: (False, "HTTP 503")), (lambda row: (True, "HTTP 200"))
+        for _ in range(3):
+            self._rounds(down)
+            monitor.check_all(up)
+        rows = tasks.listing()
+        self.assertEqual(sorted(t["title"][:6] for t in rows), ["トラブル対応", "復旧の確認:"])
+        for t in rows:
+            tasks.update(t["id"], status="done")
+        self._rounds(down)
+        self.assertEqual(len(tasks.listing("todo")), 1)
+
+    def test_lost_line_is_one_task(self):
+        """外の監視先の全部に同時につながらないときは、回線の問題として 1 件だけ積み、戻っても監視先の数だけ積まない。"""
+        for i in range(5):
+            monitor.add(f"https://s{i}.example.test/")
+        monitor.add("http://127.0.0.1:8940/")  # 自分のパソコンの中は、回線が切れても見える
+        lost = lambda row: ("127.0.0.1" in row["target"], "つながりません: 圏外")  # noqa: E731
+        for _ in range(3):
+            self._rounds(lost)
+            monitor.check_all(lambda row: (True, "HTTP 200"))
+        self.assertEqual([(t["title"], t["priority"]) for t in tasks.listing()], [(monitor.LINE_TITLE, 1)])
+
+        # 回線が戻っても落ちたままの監視先は、その監視先の障害として積む
+        self._rounds(lost)
+        monitor.check_all(lambda row: ("s0" not in row["target"], "つながりません: 拒否"))
+        self.assertEqual([t["title"] for t in tasks.listing() if "s0" in t["title"]],
+                         ["トラブル対応: https://s0.example.test/ が落ちています"])
+
+    def test_single_target_down_is_real_trouble(self):
+        """外の監視先が 1 件だけのときは、つながらなくても回線のせいと決めず、その監視先の障害として積む。"""
+        monitor.add("https://a.example.test/", "本番")
+        self._rounds(lambda row: (False, "つながりません: 拒否"))
+        self.assertEqual([t["title"] for t in tasks.listing()], ["トラブル対応: 本番 が落ちています"])
+
+    def test_unwritable_ledger_is_retried(self):
+        """タスクの帳簿が読めず積めなかった障害は、理由を行に残し、帳簿が読めるようになったら積む。"""
+        monitor.add("https://a.example.test/", "本番")
+        down = lambda row: (False, "HTTP 503")  # noqa: E731
+        tasks.TASKS_PATH.write_text("[{},]", encoding="utf-8")
+        self._rounds(down)
+        self.assertIn("タスクを積めませんでした", monitor.listing()[0]["detail"])
+        tasks.TASKS_PATH.unlink()
+        monitor.check_all(down)
+        self.assertEqual(len(tasks.listing()), 1)
 
     def test_trouble_jumps_rest_and_night(self):
         day = workday.Day()
