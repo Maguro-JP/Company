@@ -9,11 +9,15 @@ import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401,E402  本物の登録簿から切り離す
 
+import http.server
+import io
 import json
 import os
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +45,145 @@ FAKE_MCP = textwrap.dedent('''
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\\n")
         sys.stdout.flush()
 ''')
+
+
+# 初期化に答えないまま生き続ける相手と、道具の呼び出しだけ遅い相手
+SILENT_MCP = "import sys, time\nfor line in sys.stdin:\n    time.sleep(600)\n"
+SLOW_MCP = FAKE_MCP.replace('elif m["method"] == "tools/call":', 'elif m["method"] == "tools/call":\n        import time; time.sleep(3)')
+
+
+class SilentPartnerTest(unittest.TestCase):
+    """黙る相手・遅い相手がいても、上限の時間で戻り、ほかの要求を止めない。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        for p in (mock.patch.object(partners, "builtin", return_value=[]),
+                  mock.patch.object(partners, "PARTNERS_FILE", self.dir / "partners.json"),
+                  mock.patch.object(partners, "LIST_TIMEOUT", 1.0, create=True),
+                  mock.patch.object(partners, "_silent", {}, create=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def spec(self, name, text):
+        path = self.dir / f"{name}.py"
+        path.write_text(text, encoding="utf-8")
+        return {"command": [sys.executable, "-I", str(path)], "cwd": self.tmp.name}
+
+    def within(self, seconds, fn):
+        """fn を別スレッドで動かし、seconds 秒で戻らなければ落とす（直っていないときに試験ごと固まらないため）。"""
+        box = []
+
+        def work():
+            try:
+                box.append(fn())
+            except Exception as exc:  # noqa: BLE001  呼んだ側で型を見る
+                box.append(exc)
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        t.join(seconds)
+        self.assertFalse(t.is_alive(), f"{seconds} 秒たっても戻りません")
+        return box[0]
+
+    def test_silent_stdio_partner_is_an_error_and_its_process_is_stopped(self):
+        """初期化に答えない相手は、上限の時間で PartnerError になり、起こした処理も残らない。"""
+        started = []
+        real = partners.subprocess.Popen
+
+        def popen(*a, **k):
+            started.append(real(*a, **k))
+            return started[-1]
+        with mock.patch.object(partners.subprocess, "Popen", popen):
+            got = self.within(8, lambda: partners.list_tools({"id": "x", "mcp": self.spec("silent", SILENT_MCP)}))
+        self.assertIsInstance(got, partners.PartnerError)
+        self.assertIsNotNone(started[0].poll())
+
+    @unittest.skipIf(sys.platform == "win32", "sh で包む形は Windows に無い")
+    def test_silent_grandchild_does_not_hold_the_caller(self):
+        """.bat のように、起こした処理のさらに子が黙っていても戻る（パイプを子が握り続けるため）。"""
+        inner = self.spec("silent", SILENT_MCP)["command"]
+        spec = {"command": ["sh", "-c", " ".join(inner) + "; true"], "cwd": self.tmp.name}
+        got = self.within(8, lambda: partners.list_tools({"id": "x", "mcp": spec}))
+        self.assertIsInstance(got, partners.PartnerError)
+
+    def test_noisy_stderr_does_not_block_the_partner(self):
+        """標準エラーに大量に書く相手が、パイプの詰まりで黙ったままにならない。"""
+        noisy = "import sys\nsys.stderr.write('x' * 300000)\nsys.stderr.flush()\n" + FAKE_MCP
+        with mock.patch.object(partners, "LIST_TIMEOUT", 10.0, create=True):
+            got = self.within(15, lambda: partners.list_tools({"id": "x", "mcp": self.spec("noisy", noisy)}))
+        self.assertEqual([t["name"] for t in got], ["device_summary"])
+
+    def test_http_partner_that_drips_forever_is_an_error(self):
+        """少しずつ送り続けて終わらない HTTP の相手も、合計の時間で切る。"""
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def drip(h):
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream")
+            h.end_headers()
+            while not stop.wait(0.2):
+                h.wfile.write(b": ping\n\n")
+                h.wfile.flush()
+        url = serve(self, drip)
+        got = self.within(8, lambda: partners.list_tools({"id": "x", "mcp": {"url": url}}))
+        self.assertIsInstance(got, partners.PartnerError)
+
+    def test_silence_is_remembered_and_the_partner_comes_back(self):
+        """黙った相手は少しのあいだ起こし直さず、時間が過ぎて答えれば、起動し直さなくても戻る。"""
+        partner = {"id": "x", "name": "X", "mcp": self.spec("p", SILENT_MCP)}
+        first = self.within(8, lambda: partners.probe(partner))
+        self.assertIn("mcp_error", first)
+        with mock.patch.object(partners, "McpClient", side_effect=AssertionError("起こし直した")):
+            self.assertIn("mcp_error", partners.probe(partner))
+        self.spec("p", FAKE_MCP)
+        with mock.patch.object(partners, "SILENT_TTL", 0.0, create=True), mock.patch.object(partners, "LIST_TIMEOUT", 10.0, create=True):
+            back = self.within(15, lambda: partners.probe(partner))
+        self.assertEqual(back["tool_names"], ["device_summary"])
+
+    def test_other_requests_answer_while_a_slow_partner_tool_runs(self):
+        """/mcp が遅い相手の道具を待つあいだも、画面の使う API が 1 秒以内に返る。"""
+        partners.save_extra([{"id": "slow", "name": "遅い", "mcp": self.spec("slow", SLOW_MCP)}])
+        with mock.patch.object(partners, "LIST_TIMEOUT", 10.0, create=True), TestClient(server.app) as client:
+            client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            box = []
+            t = threading.Thread(target=lambda: box.append(client.post("/mcp", json={
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "slow__device_summary", "arguments": {}}}).json()))
+            t.start()
+            time.sleep(0.7)
+            began = time.monotonic()
+            code = client.get("/api/workday").status_code
+            took = time.monotonic() - began
+            running = t.is_alive()
+            t.join(20)
+        self.assertEqual(code, 200)
+        self.assertTrue(running, "遅い道具が先に終わっていて、待つあいだを見ていません")
+        self.assertLess(took, 1.0)
+        self.assertFalse(box[0]["result"]["isError"])
+
+
+def serve(case, reply):
+    """reply(handler) で返事を書く偽の HTTP の相手を立て、URL を返す。試験の終わりに閉じる。"""
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                reply(self)
+            except OSError:
+                pass  # 呼び手が先に切った
+
+        do_GET = do_POST
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    case.addCleanup(srv.server_close)
+    case.addCleanup(srv.shutdown)
+    return f"http://127.0.0.1:{srv.server_port}/mcp"
 
 
 class StdioMcpTest(unittest.TestCase):
@@ -103,8 +246,10 @@ class HttpMcpTest(unittest.TestCase):
                 status = r.status_code
                 headers = r.headers
 
-                def read(self):
-                    return r.content
+                _body = io.BytesIO(r.content)
+
+                def read1(self, n=-1):
+                    return self._body.read1(n)
 
                 def __enter__(self):
                     return self

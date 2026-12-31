@@ -9,9 +9,11 @@ AdaptiveAIStudio の MCP クライアント（src/mcp/client.ts）が話す形�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -32,6 +34,9 @@ def _version() -> str:
 SERVER_INFO = {"name": "company", "version": _version()}
 
 router = APIRouter()
+# 道具はこの中で動かす。イベントループの上で相手の返事を待つと、画面も API も全部止まる。
+# 画面の API が使うスレッドと分け、相手待ちが溜まっても画面の分を使い切らない。16 は推測の値
+_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="mcp")
 MAX_SESSIONS = 256   # 私の推測の値。同時につなぐクライアントは数個なので、十分に余る
 SESSION_TTL = 24 * 60 * 60   # 私の推測の値。1 日使われなかった id は忘れる（クライアントは initialize からやり直せる）
 _sessions: dict[str, float] = {}   # id → 最後に使った時刻。使った順に並ぶ。DELETE を送らないクライアントの分が溜まり続けないよう、古い物から捨てる
@@ -133,7 +138,10 @@ async def mcp_post(request: Request) -> Response:
             _sessions[session] = time.time()   # 使っている物を新しい側に回し、捨てられないようにする
         headers["mcp-session-id"] = session
 
-    replies = [r for r in (handle(m) for m in messages) if r is not None]
+    def work() -> list[dict[str, Any]]:
+        return [r for r in (handle(m) for m in messages) if r is not None]
+
+    replies = await asyncio.get_running_loop().run_in_executor(_pool, work)
     if not replies:
         return Response(status_code=202, headers=headers)
     body = replies[0] if not isinstance(payload, list) else replies
