@@ -7,6 +7,7 @@ on:
       - "ui/index.html"
       - "tests/test_task*.py"
       - "tests/task_form_test.cjs"
+      - "tests/ui_settings_test.cjs"
       - ".github/workflows/task-regression.yml"
 permissions:
   contents: read
@@ -24,4 +25,4 @@ jobs:
           node-version: "22"
       - run: python -m pip install PyYAML fastapi httpx
       - run: python -m unittest discover -s tests -p 'test_task*.py' -v
-      - run: node --test tests/task_form_test.cjs
+      - run: node --test tests/task_form_test.cjs tests/ui_settings_test.cjs
