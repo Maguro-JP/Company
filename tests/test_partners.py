@@ -488,15 +488,49 @@ class RegistryTest(unittest.TestCase):
             self.assertNotIn("company", ids)  # 自分は相手に数えない
             self.assertEqual(data["company"]["mcp"]["url"], "http://127.0.0.1:8765/mcp")
 
-    def test_register_keeps_other_entries_and_survives_bad_file(self):
+    OTHERS = {"netvision": {"name": "NetVision"}, "atelier": {"name": "AtelIer"}}
+
+    def test_register_keeps_other_entries(self):
+        """自分の口を書いても、ほかのツールの項目は、知らない形の物も含めてそのまま残る。BOM が付いていても同じ。"""
+        for encoding in ("utf-8", "utf-8-sig"):
+            with self.subTest(encoding), tempfile.TemporaryDirectory() as d:
+                book = Path(d) / "services.json"
+                others = {**self.OTHERS, "_schema": 1}
+                book.write_text(json.dumps(others), encoding=encoding)
+                self.assertNotIn("error", partners.register_self({"id": "company", "name": "Company"}, book))
+                data = json.loads(book.read_text(encoding="utf-8"))
+                self.assertEqual({k: v for k, v in data.items() if k != "company"}, others)
+                self.assertEqual(data["company"]["name"], "Company")
+                self.assertEqual([p.name for p in Path(d).iterdir()], ["services.json"])
+
+    def test_unreadable_registry_is_reported_not_overwritten(self):
+        """読めない登録簿は 1 バイトも変えずに理由を返す（ほかのツールの登録を消さない）。load は落ちない。"""
+        broken = {
+            "comma": (json.dumps(self.OTHERS)[:-1] + ",}").encode("utf-8"),
+            "cp932": json.dumps({"x": {"name": "絵"}}, ensure_ascii=False).encode("cp932"),
+            "array": b"[]",
+        }
+        for name, raw in broken.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d, \
+                 mock.patch.object(partners, "REGISTRY_RETRY", 0.0, create=True):
+                book = Path(d) / "services.json"
+                book.write_bytes(raw)
+                r = partners.register_self({"id": "company", "name": "Company"}, book)
+                self.assertEqual(book.read_bytes(), raw)
+                self.assertIn(str(book), r["error"])
+                self.assertIn("aas", [p["id"] for p in partners.load(path=Path(d) / "none.json", registry=book)])
+
+    def test_registry_caught_mid_write_is_read_again(self):
+        """ほかのツールが書いている途中に当たっても、少し待って読み直し、両方の項目が残る。"""
         with tempfile.TemporaryDirectory() as d:
             book = Path(d) / "services.json"
-            book.write_text("{broken", encoding="utf-8")
-            partners.register_self({"id": "company", "name": "Company"}, book)
-            data = json.loads(book.read_text(encoding="utf-8"))
-            self.assertIn("company", data)
-            partners.register_self({"id": "other", "name": "他"}, book)
-            self.assertEqual(set(json.loads(book.read_text(encoding="utf-8"))), {"company", "other"})
+            book.write_text("{", encoding="utf-8")
+
+            def finish(_seconds):
+                book.write_text(json.dumps(self.OTHERS), encoding="utf-8")
+            with mock.patch.object(partners.time, "sleep", finish):
+                partners.register_self({"id": "company", "name": "Company"}, book)
+            self.assertEqual(set(json.loads(book.read_text(encoding="utf-8"))), {"company", *self.OTHERS})
 
     def test_registry_path_follows_platform(self):
         self.assertEqual(partners.registry_path({"MAGURO_SERVICES": "/x/s.json"}), Path("/x/s.json"))

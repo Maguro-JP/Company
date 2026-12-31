@@ -235,28 +235,53 @@ def registry_path(env: dict[str, str] | None = None) -> Path:
     return Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "maguro" / "services.json"
 
 
-def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    path = path or registry_path()
-    if not path.exists():
-        return {}
+REGISTRY_RETRY = 0.2   # 読めなかった登録簿を読み直すまでの間。推測の値（ほかのツールが書き終えるのを待つ）
+
+
+def _read_registry_raw(path: Path) -> dict[str, Any]:
+    """登録簿の中身をそのまま返す。無いか空なら {}。読めなければ OSError か ValueError を上げる
+    （「だれも居ない」と「読めない」を同じにすると、書くときにほかのツールの項目を消す）。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
-    except (OSError, json.JSONDecodeError):
+        text = path.read_text(encoding="utf-8-sig")  # BOM を付けて書くツールやエディタがある
+    except FileNotFoundError:
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+    data = json.loads(text or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("先頭がオブジェクトではありません")
+    return data
+
+
+def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    try:
+        data = _read_registry_raw(path or registry_path())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
 
 
 def register_self(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
-    """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。"""
+    """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。
+    登録簿が読めないときは書かずに理由を返す。上書きすると、ほかのツールの登録が全部消える。"""
     path = path or registry_path()
-    current = read_registry(path)
-    current[entry["id"]] = {**current.get(entry["id"], {}), **entry, "pid": os.getpid(), "updated_at": int(time.time())}
+    for left in (2, 1, 0):
+        try:
+            current = _read_registry_raw(path)
+            break
+        except (OSError, ValueError) as exc:
+            if not left:
+                return {"error": f"登録簿が読めないので、書き換えていません（{path}）: {exc}。"
+                                 "ファイルを直すか消してから、起動し直してください"}
+            time.sleep(REGISTRY_RETRY)
+    before = current.get(entry["id"])
+    current[entry["id"]] = {**(before if isinstance(before, dict) else {}), **entry,
+                            "pid": os.getpid(), "updated_at": int(time.time())}
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # 同時に起動したツールと、一時ファイルを取り合わない
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(current, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
+        tmp.unlink(missing_ok=True)
         return {"error": f"登録簿に書けません（{path}）: {exc}"}
     return {"path": str(path), "entries": len(current)}
 
