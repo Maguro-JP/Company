@@ -1003,10 +1003,14 @@
     $('runBtn').disabled = on; $('stopBtn').style.display = on ? '' : 'none'; $('menuStop').disabled = !on;
     $('statusDot').className = 'dot' + (on ? ' running' : ''); $('statusText').textContent = on ? '実行中' : '待機中';
   };
+  // 同じ実行を続けて開くことがある（実行ボタンと、状態の読み直し）。後から開いた方だけを描き、古い方は捨てる。
+  let opened = 0;
   const openRun = async (id) => {
+    const turn = ++opened;
     if (state.es) { state.es.close(); state.es = null; }
     state.current = id; stream.innerHTML = ''; renderNav(); resetStage(); show('work');
     const run = await api(`/api/runs/${id}`);
+    if (turn !== opened) return;
     run.events.forEach(render);
     setRunning(run.status === 'running');
     if (run.status === 'running') subscribe(id, run.events.length);

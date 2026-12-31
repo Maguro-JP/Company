@@ -133,3 +133,20 @@ test("ui-o2: 保存済みのモデルが一覧に無くても、先頭のモデ�
   assert.deepEqual(s.$("model").options, ["mine", "a", "b"]);
   assert.match(s.$("modelNote").textContent, /一覧にありません/);
 });
+
+test("ui-2: 同じ実行を続けて 2 回開いても、つなぐのは 1 本で、出来事は 1 回ずつ描く", async () => {
+  const drawn = [], sources = [];
+  const context = {
+    stream: {}, renderNav() {}, resetStage() {}, show() {}, setRunning() {}, refreshState() {}, toast() {},
+    render: (ev) => drawn.push(ev.n), state: { es: null, current: null },
+    api: async () => { await wait(5); return { status: "running", events: [{ n: 1 }, { n: 2 }] }; },
+    EventSource: class { constructor(url) { sources.push(url); } addEventListener() {} close() {} },
+  };
+  const from = html.includes("  let opened = 0;") ? "  let opened = 0;" : "  const openRun = async";
+  vm.runInNewContext(part(from, "  $('runBtn').addEventListener") + "\nglobalThis.openRun = openRun;", context);
+  await Promise.all([context.openRun("r1"), context.openRun("r1")]);
+  assert.deepEqual(drawn, [1, 2]);
+  assert.equal(sources.length, 1);
+  await context.openRun("r1");
+  assert.equal(sources.length, 2, "同じ実行の開き直しは効く");
+});
