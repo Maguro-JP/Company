@@ -1,6 +1,9 @@
 """監視: 落ちたら一度だけ急ぎのトラブル対応を積み、戻ったら復旧の確認を積む。勤務は休憩中でもトラブルを先に拾う。"""
+import http.server
+import socketserver
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,6 +42,63 @@ class MonitorTest(unittest.TestCase):
         state["ok"] = True
         monitor.check_all(probe)
         self.assertEqual(len(tasks.listing()), 2)
+
+    def test_japanese_url_reaches_server_encoded_once(self):
+        """日本語の URL は % の形で 1 回だけ変換して届き、既に % で書かれた物は二重に変換しない。"""
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        for path in ("/日本 語?q=監視&a=%20", "/%E6%97%A5%E6%9C%AC"):
+            self.assertEqual(monitor._probe_url(base + path), (True, "HTTP 200"))
+        self.assertEqual(seen, ["/%E6%97%A5%E6%9C%AC%20%E8%AA%9E?q=%E7%9B%A3%E8%A6%96&a=%20", "/%E6%97%A5%E6%9C%AC"])
+        self.assertEqual(monitor._clean_url("https://日本.example:8443/a"), "https://xn--wgv71a.example:8443/a")
+
+    def test_bad_target_does_not_stop_others(self):
+        """HTTP でない返事、壊れた URL、確認の中の想定外の例外があっても、理由が残り、ほかの行の確認は進む。"""
+        srv = socketserver.TCPServer(("127.0.0.1", 0), type("H", (socketserver.BaseRequestHandler,), {
+            "handle": lambda h: (h.request.recv(1024), h.request.sendall(b"hello\r\n"))}))
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        # 前の版で登録できてしまった壊れた URL も、帳簿に残っている
+        targets = [f"http://127.0.0.1:{srv.server_address[1]}/", "http://[bad", "http://" + "あ" * 80 + ".example/", "boom", "good"]
+        monitor._save([{"id": str(i), "kind": "url", "target": t, "name": t, "status": "unknown", "detail": "",
+                        "checked": "", "since": ""} for i, t in enumerate(targets)])
+
+        def probe(row):
+            if row["target"] == "boom":
+                raise RuntimeError("想定外")
+            return (True, "HTTP 200") if row["target"] == "good" else monitor._probe(row)
+
+        monitor.check_all(probe)
+        rows = monitor.listing()
+        self.assertTrue(all(r["checked"] and r["detail"] for r in rows), rows)
+        self.assertIn("HTTP の形ではありません", rows[0]["detail"])
+        self.assertIn("URL の形", rows[1]["detail"])
+        self.assertIn("URL の形", rows[2]["detail"])
+        self.assertIn("想定外", rows[3]["detail"])
+        self.assertEqual(rows[4]["status"], "ok")
+
+    def test_add_rejects_what_cannot_be_watched(self):
+        """http と https のほかの形と、壊れた URL は、足すときに理由を付けて断る。"""
+        for target in ("file:///etc/passwd", "ftp://example.test/", "http://[bad", "http://", "http://example.test:abc/"):
+            self.assertIn("error", monitor.add(target), target)
+        self.assertIn("http", monitor.add("file:///etc/passwd")["error"])
+        self.assertEqual(monitor.listing(), [])
+        self.assertNotIn("error", monitor.add("https://ja.example.test/wiki/日本"))
 
     def test_trouble_jumps_rest_and_night(self):
         day = workday.Day()

@@ -6,10 +6,12 @@
 """
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -44,9 +46,38 @@ def listing(path: Path | None = None) -> list[dict[str, Any]]:
     return _load(path)
 
 
+def _clean_url(url: str) -> str:
+    """送れる形（ASCII）の URL にする。直せない URL は ValueError。
+
+    urllib は日本語や空白の入った URL をそのまま送ろうとして例外になる。% を safe に入れるのは、
+    既に % で書かれた URL を二重に変換しないため。
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port  # port は読んだときに、数でなければ ValueError になる
+        netloc = parts.netloc
+        if host and not netloc.isascii():
+            user, at, _ = netloc.rpartition("@")
+            netloc = urllib.parse.quote(user, safe="%:") + at + host.encode("idna").decode("ascii")
+            netloc += f":{parts.port}" if parts.port else ""
+    except ValueError as exc:
+        raise ValueError(f"URL の形が正しくありません: {exc}") from exc
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("監視できる URL は、http:// か https:// で始まる物だけです")
+    if not host or any(c.isspace() for c in netloc):
+        raise ValueError("URL の形が正しくありません: ホスト名を読めません")
+    safe = "/%:@!$&'()*+,;=~[]"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, urllib.parse.quote(parts.path, safe=safe),
+                                    urllib.parse.quote(parts.query, safe=safe + "?"), ""))
+
+
 def add(target: str, name: str = "", path: Path | None = None) -> dict[str, Any]:
     target = (target or "").strip()
-    if target.startswith(("http://", "https://")):
+    if "://" in target:
+        try:
+            _clean_url(target)
+        except ValueError as exc:
+            return {"error": str(exc)}
         kind = "url"
     elif partners.get(target):
         kind = "partner"
@@ -73,12 +104,18 @@ def remove(watch_id: str, path: Path | None = None) -> dict[str, Any]:
 
 def _probe_url(url: str) -> tuple[bool, str]:
     try:
+        url = _clean_url(url)
+    except ValueError as exc:
+        return False, str(exc)
+    try:
         with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=TIMEOUT) as resp:
             return resp.status < 400, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         return False, f"HTTP {exc.code}"
     except (urllib.error.URLError, OSError) as exc:
         return False, f"つながりません: {getattr(exc, 'reason', exc)}"
+    except (http.client.HTTPException, ValueError) as exc:
+        return False, f"返事が HTTP の形ではありません: {type(exc).__name__} {exc}"
 
 
 def _probe(row: dict[str, Any]) -> tuple[bool, str]:
@@ -98,7 +135,10 @@ def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path
     rows = _load(path)
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     for row in rows:
-        ok, detail = probe(row)
+        try:
+            ok, detail = probe(row)
+        except Exception as exc:  # noqa: BLE001  1 件の想定外で、ほかの監視と社員の一日を止めない。理由は行に残す
+            ok, detail = False, f"見られません: {type(exc).__name__}: {exc}"
         new = "ok" if ok else "down"
         row["checked"], row["detail"] = now, detail
         if new == row["status"]:
