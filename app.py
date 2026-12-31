@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import json
+import os
 import socket
 import sys
 import threading
@@ -50,6 +53,98 @@ def _wait_ready(url: str, timeout: float = 15, failed=None) -> bool:
     return False
 
 
+class WorkspaceLock:
+    """同じ作業場で会社を 1 つだけ動かすための鍵（作業場の logs/app.lock）。
+
+    ファイルの有る無しではなく、OS のファイルロックで判定する。落ちた処理のロックは OS が外すので、
+    ファイルだけが残っても次の起動を止めない。中身は動いている口の URL で、2 つ目の起動が画面を開くのに読む。
+    """
+
+    # Windows のロックは、掛けた範囲をほかの処理が読めなくする。URL を読めるように、中身より後ろの 1 バイトに掛ける
+    OFFSET = 1 << 20
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._fd: int | None = None
+
+    def acquire(self) -> bool:
+        """取れたら True。ほかの処理が持っていれば False。鍵の仕組みが使えないときは OSError。"""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            _lock_byte(fd, self.OFFSET)
+        except OSError as exc:
+            os.close(fd)
+            if _is_held(exc):
+                return False
+            raise
+        self._fd = fd
+        os.ftruncate(fd, 0)   # 前に落ちた処理の URL を、動いている口と取り違えさせない
+        return True
+
+    def publish(self, url: str) -> None:
+        """自分の口を書く。鍵を持っていないときは何もしない。"""
+        if self._fd is not None:
+            os.lseek(self._fd, 0, os.SEEK_SET)
+            os.write(self._fd, url.encode("ascii"))
+
+    def url(self) -> str:
+        """鍵を持っている処理の口。まだ書かれていなければ空。"""
+        try:
+            return self.path.read_text(encoding="ascii").strip()
+        except (OSError, ValueError):
+            return ""
+
+    def release(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+
+def _lock_byte(fd: int, offset: int) -> None:
+    """待たずにロックを取る。取れなければ OSError。"""
+    if sys.platform == "win32":
+        import msvcrt  # noqa: PLC0415
+        os.lseek(fd, offset, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl  # noqa: PLC0415
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _is_held(exc: OSError) -> bool:
+    """ほかの処理が鍵を持っているという失敗か（Windows は EACCES、Linux は EWOULDBLOCK）。ほかは仕組みの故障。"""
+    return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+
+
+def _serves_workspace(url: str, workspace: Path) -> bool:
+    """その口で、この作業場の Company が答えるか。口の番号は使い回されるので、作業場まで見る。"""
+    try:
+        with urllib.request.urlopen(f"{url}/api/state", timeout=5) as res:
+            return Path(json.loads(res.read())["workspace"]).resolve() == workspace.resolve()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _claim_workspace(lock: WorkspaceLock, workspace: Path, timeout: float = 130) -> str | None:
+    """鍵を取れたら None（自分が会社を動かす）。もう動いていれば、その口の URL。
+    1 つ目がまだ準備の途中なら答えるまで待ち、途中で落ちたら代わりに自分が動かす。"""
+    deadline = time.time() + timeout   # 1 つ目がサーバーの応答を待つ上限（120 秒）より長く
+    while True:
+        try:
+            if lock.acquire():
+                return None
+        except OSError as exc:   # 鍵を使えない置き場でも、起動はできるようにする
+            print(f"二重の起動を見分けられません（{lock.path}）: {exc}", file=sys.stderr)
+            return None
+        url = lock.url()
+        if url and _serves_workspace(url, workspace):
+            return url
+        if time.time() >= deadline:
+            raise RuntimeError("Company はもう動いていますが、応答しません。タスク マネージャーで Company を終わらせてから、もう一度開いてください")
+        time.sleep(0.3)
+
+
 def _prepare_workspace() -> None:
     """配布版は、プログラム（Program Files）と作業場（ProgramData\\Company）を分ける（company/paths.py）。
     最初の起動で作業場を作り、更新のあとは無い物だけ足す。判断と実行の一次記録はコミット履歴（憲章 3 節）なので、
@@ -74,6 +169,29 @@ def _prepare_workspace() -> None:
         pass
 
 
+def _open_window(url: str) -> bool:
+    """アプリのウィンドウで開き、閉じられるまで待つ。pywebview が無ければ False（呼び出し側がブラウザで開く）。"""
+    try:
+        import webview  # noqa: PLC0415
+    except ImportError:
+        print("pywebview が無いのでブラウザで開きます（pip install pywebview で窓になります）")
+        return False
+    webview.create_window("Company", url, width=1380, height=860, min_size=(960, 600))
+    # Windows（WinForms）は .ico しか受けない。PNG を渡すと "must be a picture that can be used as a Icon" で落ちる
+    icon_dir = Path(__file__).resolve().parent / "ui" / "icon"
+    icon = str(icon_dir / ("app.ico" if sys.platform == "win32" else "app-256.png"))
+    try:
+        webview.start(icon=icon)
+    except TypeError:  # icon を受けない古い pywebview
+        webview.start()
+    except Exception as exc:  # noqa: BLE001  WebView2 が無い、GUI の部品が読めない等
+        raise RuntimeError(f"アプリのウィンドウを開けませんでした（Edge WebView2 が入っているか確かめてください）: {exc!r}") from exc
+    return True
+
+
+_LOCK: WorkspaceLock | None = None   # 処理が終わるまで持ち続ける（main の外に置き、途中で閉じられないようにする）
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AIが経営する会社を起動する")
     parser.add_argument("--browser", action="store_true", help="アプリウィンドウではなくブラウザで開く")
@@ -96,9 +214,23 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
 
+    # 同じ作業場で 2 つ動くと、2 つ目が 1 つ目の作業中のタスクを未着手に戻し、登録簿の口も書き換える。
+    # 作業場に触る前に見て、もう動いていれば、その画面を開くだけで終わる。鍵は処理が終わるときに OS が外す
+    from company import paths  # noqa: PLC0415
+    global _LOCK
+    workspace = paths.workspace_root()
+    _LOCK = WorkspaceLock(workspace / "logs" / "app.lock")
+    running = _claim_workspace(_LOCK, workspace)
+    if running:
+        print(f"もう動いています: {running}")
+        if not args.no_open and (args.browser or not _open_window(running)):
+            webbrowser.open(running)
+        return 0
+
     _prepare_workspace()
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
+    _LOCK.publish(url)
 
     import uvicorn  # noqa: PLC0415  読めないときの理由を _report_crash で見せるため、ここで読む
 
@@ -149,23 +281,8 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             return 0
 
-    if not args.browser:
-        try:
-            import webview  # noqa: PLC0415
-        except ImportError:
-            print("pywebview が無いのでブラウザで開きます（pip install pywebview で窓になります）")
-        else:
-            webview.create_window("Company", url, width=1380, height=860, min_size=(960, 600))
-            # Windows（WinForms）は .ico しか受けない。PNG を渡すと "must be a picture that can be used as a Icon" で落ちる
-            icon_dir = Path(__file__).resolve().parent / "ui" / "icon"
-            icon = str(icon_dir / ("app.ico" if sys.platform == "win32" else "app-256.png"))
-            try:
-                webview.start(icon=icon)
-            except TypeError:  # icon を受けない古い pywebview
-                webview.start()
-            except Exception as exc:  # noqa: BLE001  WebView2 が無い、GUI の部品が読めない等
-                raise RuntimeError(f"アプリのウィンドウを開けませんでした（Edge WebView2 が入っているか確かめてください）: {exc!r}") from exc
-            return 0
+    if not args.browser and _open_window(url):
+        return 0
 
     webbrowser.open(url)
     print("終了するには Ctrl+C")
