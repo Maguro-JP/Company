@@ -75,6 +75,14 @@ def ensure_models_dir(path: Path) -> Path:
 
 
 KEY_FILES = ("settings.json", "task_links.json", "phone.json")   # data/ の中の、鍵を持つファイル
+# 作業場の git に入れない物。社員は git add -A でコミットするので、ここに無い物は履歴に入る。
+# 鍵を持つ物: KEY_FILES に加えて、つなぎ先の Authorization が入る partners.json と、鍵のファイルの書きかけ（.tmp）
+KEY_IGNORE = (*(f"data/{name}" for name in KEY_FILES), "data/partners.json", "data/*.tmp", ".env")
+# 後ろは、リポジトリの .gitignore にある記録と、配布版だけにできる物
+WORKSPACE_IGNORE = (
+    *KEY_IGNORE, "data/models/", "data/runs.csv", "data/org.generated.yaml", "data/repos.json", "data/runs/",
+    "data/ideas.jsonl", "data/tasks.json", "data/watches.json", "data/trash/", "data/janitor.json", "data/guard.json",
+    "logs/", "updates/", "__pycache__/", "*.pyc", "migrate.log")
 KEY_FILE_REFUSAL = "鍵を持つファイルなので、中身は返しません"
 
 
