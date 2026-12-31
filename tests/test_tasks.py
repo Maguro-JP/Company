@@ -182,5 +182,28 @@ class WrongTypeTest(unittest.TestCase):
         self.assertEqual(tasks.add("落ちた", role="いない人", kind="トラブル")["role"], "ops")
 
 
+class TemporaryFailureTest(unittest.TestCase):
+    def test_messages_of_the_real_providers_are_told_apart(self):
+        """本物の providers と local_llm が出す文で、やり直す失敗と、やり直しても同じ失敗を見分ける。"""
+        from company import local_llm, providers  # noqa: PLC0415
+        texts = []
+        for settings in ({"provider": "builtin", "model": ""}, {"provider": "openai_compatible", "model": ""}):
+            with self.assertRaises(providers.ProviderError) as e:
+                providers.make_provider(settings)
+            texts.append(str(e.exception))
+        with self.assertRaises(providers.ProviderError) as e:
+            local_llm.BuiltinProvider("no-such-model").complete("", [], [], 0)
+        texts.append(str(e.exception))
+        with self.assertRaises(providers.ProviderError) as e:
+            providers.check_connect("http://127.0.0.1:8930", 1)
+        texts.append(str(e.exception))
+        texts += [str(providers.http_error("http://x", code, "")) for code in (401, 429, 503, 504)]
+        for text in texts:
+            self.assertTrue(tasks.is_temporary(text), text)
+        for text in (str(providers.http_error("http://x", 400, "bad")), str(providers.http_error("http://x", 413, "")),
+                     "コンテキスト長（8192）を超えました。", ""):
+            self.assertFalse(tasks.is_temporary(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()

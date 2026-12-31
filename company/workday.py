@@ -108,6 +108,28 @@ def _night_job(now: datetime, day: Day, busy: bool, todo: dict[str, Any] | None,
     return None
 
 
+def _settle_ideas(now: datetime) -> None:
+    """取り組んだ案を、実行の終わり方に合わせて済みか失敗にする。一時の失敗は採用のまま残し、時間を置いてやり直す。"""
+    rows, changed = ideas._load(), False
+    for row in rows:
+        if row.get("status") != "adopted" or not row.get("run_id"):
+            continue
+        run = runner.REGISTRY.get(row["run_id"])
+        if run is not None and run.status == "running":
+            continue
+        changed = True
+        row["run_id"] = None   # 再起動で実行の記録が消えていたら、採用のまま残してやり直す
+        if run is None:
+            continue
+        error = tasks.run_error(run)
+        if run.status == "error" and tasks.is_temporary(error):
+            row.update(tasks.retry_fields(row, error, now, waiting="adopted"))
+        else:
+            row.update(status="done" if run.status == "done" else "failed", result=error)
+    if changed:
+        ideas._save(rows)
+
+
 def _adopted() -> list[dict[str, Any]]:
     return [r for r in ideas._load() if r.get("status") == "adopted"]
 
@@ -156,7 +178,22 @@ def _give_up(job: dict[str, Any], reason: str) -> None:
     ideas._save(rows)
 
 
+def _put_off(job: dict[str, Any], reason: str, now: datetime) -> None:
+    """始めるときに思わぬ失敗をした仕事を、時間を置いてやり直す。すぐ選び直すと、同じ仕事だけを回し続ける。"""
+    if job["kind"] == "task":
+        for row in tasks.listing("todo"):
+            if row["id"] == job["id"]:
+                tasks.update(row["id"], **tasks.retry_fields(row, reason, now))
+    elif job["kind"] == "idea":
+        rows = ideas._load()
+        for row in rows:
+            if row["id"] == job["id"]:
+                row.update(tasks.retry_fields(row, reason, now, waiting="adopted"))
+        ideas._save(rows)
+
+
 def _do(job: dict[str, Any], day: Day) -> None:
+    day.run_id = None
     if job.get("night") and job["kind"] == "cycle":
         day.night_builds += 1
     if job.get("mark") == "morning":
@@ -170,7 +207,7 @@ def _do(job: dict[str, Any], day: Day) -> None:
         row = next(r for r in rows if r["id"] == job["id"])
         instruction = row["text"] if row.get("kind") == "提案" else f"次の問いを考え、答えを 3 行以内で書いてください。{row['text']}"
         run = _start(job["target"], instruction)
-        row["status"] = "done"
+        row["run_id"] = run.id   # 済みにするのは、この実行が終わってから（_settle_ideas）
         ideas._save(rows)
     elif job["kind"] == "task":
         row = next(r for r in tasks.listing("todo") if r["id"] == job["id"])
@@ -188,6 +225,7 @@ class Workday:
         self.enabled = True
         self.night_enabled = True
         self.current: str | None = None
+        self._run_id: str | None = None   # current の実行。日付が変わると Day は作り直されるので、こちらに持つ
         self.log: list[str] = []
         self._thread: threading.Thread | None = None
         self._last_task_sync: datetime | None = None
@@ -262,7 +300,8 @@ class Workday:
             return
         now = self.clock()
         self._prepare_model(now)
-        tasks.sync({r.id: r for r in runner.REGISTRY.all()})
+        tasks.sync({r.id: r for r in runner.REGISTRY.all()}, now=now)
+        _settle_ideas(now)
         # 間隔の判定は「前回からどれだけ経ったか」で見る。分の剰りで見ると、tick 本体に時間がかかって
         # 開始時刻がずれ、その分に tick が来なかった回の分が丸ごと飛ぶ
         if self._last_task_sync is None or now - self._last_task_sync >= timedelta(minutes=TASK_SYNC_MINUTES):
@@ -275,7 +314,13 @@ class Workday:
         self._facility(now)
         was_busy = self.busy()
         if not was_busy and self.current:
-            self.log.append(f"{now:%H:%M} 終えました: {self.current}")
+            run = runner.REGISTRY.get(self._run_id) if self._run_id else None
+            if run is not None and run.status == "error":
+                self.log.append(f"{now:%H:%M} うまくいきませんでした: {self.current}（{tasks.run_error(run) or '理由は実行の記録にあります'}）")
+            elif run is not None and run.status == "stopped":
+                self.log.append(f"{now:%H:%M} 途中で止まりました: {self.current}")
+            else:
+                self.log.append(f"{now:%H:%M} 終えました: {self.current}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)
         reasons: dict[str, str] = {}   # 1 回の tick の中では、同じ役職を何度も調べない
@@ -291,13 +336,13 @@ class Workday:
         def ok(row: dict[str, Any]) -> bool:
             return not reason(row["role"])
 
-        adopted = [r for r in _adopted() if not reason(r.get("role") or "ceo")]
-        todo, night_todo = tasks.next_todo(ok=ok), tasks.next_todo(night=True, ok=ok)
+        adopted = [r for r in _adopted() if tasks.due(r, now) and not reason(r.get("role") or "ceo")]
+        todo, night_todo = tasks.next_todo(ok=ok, now=now), tasks.next_todo(night=True, ok=ok, now=now)
         job = next_job(now, self.day, adopted, was_busy, todo,
-                       night_todo=night_todo, night_enabled=self.night_enabled, urgent=tasks.urgent(ok=ok),
+                       night_todo=night_todo, night_enabled=self.night_enabled, urgent=tasks.urgent(ok=ok, now=now),
                        can_meet=not (adopted or todo) or not cycle_reason("review"))
         if job is None:
-            waiting = tasks.next_todo(night=True)
+            waiting = tasks.next_todo(night=True, now=now)
             if (waiting and not night_todo and self.night_enabled and not was_busy
                     and not START_HOUR <= now.hour < END_HOUR
                     and not (self.day.rest_until and now < self.day.rest_until)):
@@ -313,11 +358,13 @@ class Workday:
         self.log = self.log[-50:]
         try:
             _do(job, self.day)
+            self._run_id = self.day.run_id
         except CannotStart as exc:   # 何も始めていないので休まず、次の tick で次の仕事へ進む
             _give_up(job, str(exc))
             self.log.append(f"{now:%H:%M} うまくいきませんでした: {job['label']}（{exc}）")
             self.current = None
         except Exception as exc:  # 1 件の失敗で一日を止めない
+            _put_off(job, f"{type(exc).__name__}: {exc}", now)
             self.log.append(f"{now:%H:%M} うまくいきませんでした: {type(exc).__name__}: {exc}")
             self.current = None
             self.day.rest_until = now + timedelta(minutes=REST_MINUTES)

@@ -85,7 +85,7 @@ class CadenceTest(unittest.TestCase):
         checks: list[datetime] = []
         with mock.patch.object(workday.task_links, "sync_all", lambda: syncs.append(now[0])), \
              mock.patch.object(workday.monitor, "check_all", lambda: checks.append(now[0]) or []), \
-             mock.patch.object(workday.tasks, "sync", lambda reg: None), \
+             mock.patch.object(workday.tasks, "sync", lambda reg, now: None), \
              mock.patch.object(workday.guard, "patrol", lambda now: {"findings": []}), \
              mock.patch.object(workday, "_adopted", lambda: []), \
              mock.patch.object(workday.Workday, "_prepare_model", lambda self, now: None), \
@@ -294,6 +294,74 @@ class CannotStartTest(CompanyCase):
         self.work(5)
         self.assertEqual({r["id"]: r["status"] for r in workday.ideas._load()}, {"bad": "failed", "good": "done"})
         self.assertEqual(self.task(t["id"])["status"], "done")
+
+
+class RetryTest(CompanyCase):
+    """一時の失敗（回線、モデル）で仕事を失わず、同じ仕事を回し続けもしない（life-4）。"""
+
+    DOWN = {"status": "error", "error": "http://localhost:11434/v1 に接続できません: 繋ぐ先に断られました。"}
+
+    def test_task_waits_and_is_done_after_the_connection_returns(self):
+        """回線の失敗では未着手に戻り、時間を置いてからやり直し、戻ったら完了になる。その間も次の仕事は進む。"""
+        self.ends = {"ceo": self.DOWN}
+        bad, good = workday.tasks.add("決める", role="ceo"), workday.tasks.add("調べる", role="cto")
+        self.work(3)
+        row = self.task(bad["id"])
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("接続できません", row["result"])
+        self.assertEqual(self.task(good["id"])["status"], "done")
+        self.ends = {}
+        self.work(5)
+        self.assertEqual(self.task(bad["id"])["status"], "done")
+
+    def test_unexpected_failure_to_start_lets_the_next_task_go(self):
+        """始めるときの思わぬ例外でも、その仕事を選び直し続けず、次の仕事を先に片付ける。"""
+        bad, good = workday.tasks.add("決める", role="ceo"), workday.tasks.add("調べる", role="cto")
+
+        def start(target, instruction=None):
+            if target == "ceo":
+                raise RuntimeError("始められません")
+            return self.start(target, instruction)
+        with mock.patch.object(workday.runner, "start_role", start):
+            self.work(3)
+        self.assertEqual((self.task(bad["id"])["status"], self.task(good["id"])["status"]), ("todo", "done"))
+
+    def test_retries_stop_at_the_limit(self):
+        """直らない失敗は、決めた回数で「うまくいかず」になる。オーナーが未着手に戻せば、数え直してすぐ始める。"""
+        self.ends = {"ceo": self.DOWN}
+        t = workday.tasks.add("決める", role="ceo")
+        self.work(72)
+        tried = [i for r, i in self.started if "決める" in i]
+        self.assertEqual((self.task(t["id"])["status"], len(tried)), ("failed", workday.tasks.MAX_TRIES))
+        workday.tasks.update(t["id"], status="todo")
+        self.assertIsNotNone(workday.tasks.next_todo(now=self.now))
+
+    def test_real_failure_is_not_repeated(self):
+        """やり直しても同じになる失敗（一時の物でない）は、1 回で「うまくいかず」にする。"""
+        self.ends = {"ceo": {"status": "error", "error": "コンテキスト長（8192）を超えました。"}}
+        t = workday.tasks.add("決める", role="ceo")
+        self.work(6)
+        self.assertEqual(self.task(t["id"])["status"], "failed")
+        self.assertEqual(len([1 for r, i in self.started if "決める" in i]), 1)
+
+    def test_adopted_idea_is_done_only_when_its_run_is_done(self):
+        """採用した案は、実行が終わる前や、回線の失敗では「済み」にならず、やり直して終わったときに済みになる。"""
+        workday.ideas._save([{"id": "a", "kind": "提案", "status": "adopted", "text": "案", "role": "cto"}])
+        self.ends = {"cto": self.DOWN}
+        self.work(1.5)
+        self.assertEqual(workday.ideas._load()[0]["status"], "adopted")
+        self.ends = {}
+        self.work(5)
+        self.assertEqual(workday.ideas._load()[0]["status"], "done")
+
+    def test_log_does_not_say_finished_for_a_failed_run(self):
+        """失敗した実行を、勤務の記録に「終えました」と書かない。"""
+        self.ends = {"review": self.DOWN}
+        self.w.tick()
+        self.now += timedelta(minutes=1)
+        self.w.tick()
+        self.assertNotIn("終えました", "".join(self.w.log))
+        self.assertIn("接続できません", "".join(self.w.log))
 
 
 if __name__ == "__main__":
