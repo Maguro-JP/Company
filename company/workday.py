@@ -284,7 +284,7 @@ class Workday:
         taking = next((m["id"] for m in models if m["downloading"]), None)
         model_id = taking or local_llm.recommended(n_ctx)
         if model_id is None:
-            return "この機械のメモリに入るモデルがありません。設定で別の AI を選んでください"
+            return "この機械に合うモデルを決められませんでした（メモリの空きが足りないか、量を読めません）。設定で AI を選んでください"
         if not taking:
             size = next(m["bytes"] for m in models if m["id"] == model_id)
             free = shutil.disk_usage(local_llm.MODELS_DIR).free
