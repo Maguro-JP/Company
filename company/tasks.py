@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from . import config
 from .config import DATA_DIR
 
 TASKS_PATH = DATA_DIR / "tasks.json"
@@ -44,6 +45,26 @@ def _text(value: Any, name: str, limit: int) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ValueError(f"{name}は文字で書いてください")
     return str(value)[:limit]
+
+
+def role_error(role: Any) -> str:
+    """担当に書けない役職なら、使える役職を添えた理由。書けるなら空。
+
+    無い役職のまま積むと、社員が拾っても始められない。役職の定義が 1 つも読めないときは、
+    正しい名前かどうかを決められないので断らない。"""
+    if role in (None, ""):
+        return ""
+    known = sorted(p.stem for p in config.AGENTS_DIR.glob("*.md"))
+    if not known or role in known:
+        return ""
+    return f"担当「{str(role)[:40]}」という役職はありません。使える役職: {', '.join(known)}"
+
+
+def _role(value: Any) -> str:
+    error = role_error(value) or ("" if value else "担当が空です")
+    if error:
+        raise ValueError(error)
+    return value
 
 
 def _title(value: Any) -> str:
@@ -116,7 +137,10 @@ def add(title: str, role: str = "", note: str = "", by: str = "owner", priority:
     except ValueError as exc:
         return {"error": str(exc)}
     kind = kind if isinstance(kind, str) and kind in KINDS else "その他"
-    row = {"id": uuid.uuid4().hex[:8], "title": title, "note": note, "role": role or KINDS[kind],
+    # 画面と MCP からの無い役職は、入口（role_error）で断る。監視や外のタスク管理が積む仕事は、
+    # 断ると仕事ごと消えるので、種類の既定の担当に回す
+    row = {"id": uuid.uuid4().hex[:8], "title": title, "note": note,
+           "role": KINDS[kind] if not role or role_error(role) else role,
            "kind": kind, "night": bool(night),
            "by": by, "priority": priority, "status": "todo",
            "created": _now(), "updated": _now(), "run_id": None, "result": ""}
@@ -149,7 +173,7 @@ def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, A
     # 型の違う値を帳簿に入れると、並べ替えで落ちて一覧も勤務も止まる。入れる前にここで直すか断る
     try:
         for key, fix in (("title", _title), ("priority", _number), ("note", lambda v: _text(v, "補足", 2000)),
-                         ("role", lambda v: _text(v, "担当", 100))):
+                         ("role", _role)):
             if fields.get(key) is not None:
                 fields[key] = fix(fields[key])
     except ValueError as exc:

@@ -12,6 +12,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+import yaml
+
 from . import config, guard, ideas, janitor, local_llm, monitor, runner, task_links, tasks
 from .providers import make_provider
 
@@ -130,6 +132,30 @@ def _not_ready(role: str) -> str:
     return ""
 
 
+class CannotStart(RuntimeError):
+    """やり直しても始められない仕事（役職の定義が無い、読めない）。"""
+
+
+def _start(role: str, instruction: str) -> runner.Run:
+    try:
+        config.load_agent(role)
+    except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
+        raise CannotStart(f"担当「{role}」の役職の定義を読めないため、始められませんでした") from exc
+    return runner.start_role(role, instruction)
+
+
+def _give_up(job: dict[str, Any], reason: str) -> None:
+    """始められない仕事を、理由を付けて失敗にする。残しておくと、毎回それを選んで、後ろの仕事が進まない。"""
+    if job["kind"] == "task":
+        tasks.update(job["id"], status="failed", result=reason)
+        return
+    rows = ideas._load()
+    for row in rows:
+        if row["id"] == job["id"]:
+            row.update(status="failed", result=reason)
+    ideas._save(rows)
+
+
 def _do(job: dict[str, Any], day: Day) -> None:
     if job.get("night") and job["kind"] == "cycle":
         day.night_builds += 1
@@ -143,12 +169,12 @@ def _do(job: dict[str, Any], day: Day) -> None:
         rows = ideas._load()
         row = next(r for r in rows if r["id"] == job["id"])
         instruction = row["text"] if row.get("kind") == "提案" else f"次の問いを考え、答えを 3 行以内で書いてください。{row['text']}"
-        run = runner.start_role(job["target"], instruction)
+        run = _start(job["target"], instruction)
         row["status"] = "done"
         ideas._save(rows)
     elif job["kind"] == "task":
         row = next(r for r in tasks.listing("todo") if r["id"] == job["id"])
-        run = runner.start_role(job["target"], tasks.instruction_for(row))
+        run = _start(job["target"], tasks.instruction_for(row))
         tasks.update(row["id"], status="doing", run_id=run.id)
     else:
         run = runner.start_cycle(job["target"])
@@ -287,6 +313,10 @@ class Workday:
         self.log = self.log[-50:]
         try:
             _do(job, self.day)
+        except CannotStart as exc:   # 何も始めていないので休まず、次の tick で次の仕事へ進む
+            _give_up(job, str(exc))
+            self.log.append(f"{now:%H:%M} うまくいきませんでした: {job['label']}（{exc}）")
+            self.current = None
         except Exception as exc:  # 1 件の失敗で一日を止めない
             self.log.append(f"{now:%H:%M} うまくいきませんでした: {type(exc).__name__}: {exc}")
             self.current = None

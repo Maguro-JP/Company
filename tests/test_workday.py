@@ -274,5 +274,27 @@ class ModelReadyTest(CompanyCase):
         self.assertEqual(self.downloads.asked, [])
 
 
+class CannotStartTest(CompanyCase):
+    """無い役職の仕事 1 件が、ほかの仕事を止めない（surface-4）。"""
+
+    def test_task_of_a_missing_role_fails_with_a_reason_and_the_next_one_goes(self):
+        """前の版が帳簿に入れた「無い役職」の仕事が先頭にあっても、理由を付けて失敗にし、次の仕事を片付ける。"""
+        bad, good = workday.tasks.add("始められない", priority=1), workday.tasks.add("できる")
+        path = workday.tasks.TASKS_PATH
+        path.write_text(path.read_text(encoding="utf-8").replace('"role": "ceo"', '"role": "エンジニア"', 1), encoding="utf-8")
+        self.work(4)
+        self.assertEqual((self.task(bad["id"])["status"], self.task(good["id"])["status"]), ("failed", "done"))
+        self.assertIn("エンジニア", self.task(bad["id"])["result"])
+
+    def test_adopted_idea_of_a_missing_role_does_not_block_the_day(self):
+        """採用した案の渡す先が無い役職でも、その案を失敗にして、次の案とタスクへ進む。"""
+        row = {"kind": "提案", "status": "adopted", "text": "案"}
+        workday.ideas._save([{**row, "id": "bad", "role": "エンジニア"}, {**row, "id": "good", "role": "cto"}])
+        t = workday.tasks.add("できる")
+        self.work(5)
+        self.assertEqual({r["id"]: r["status"] for r in workday.ideas._load()}, {"bad": "failed", "good": "done"})
+        self.assertEqual(self.task(t["id"])["status"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()

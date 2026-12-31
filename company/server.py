@@ -141,6 +141,8 @@ def get_tasks() -> dict[str, Any]:
 def post_task(body: dict[str, Any]) -> Any:
     from fastapi.responses import JSONResponse  # noqa: PLC0415
     from . import tasks  # noqa: PLC0415
+    if error := tasks.role_error(body.get("role")):
+        return JSONResponse({"error": error}, status_code=400)
     row = tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
                     priority=body.get("priority", 2), kind=body.get("kind") or "その他",
                     night=bool(body.get("night")))

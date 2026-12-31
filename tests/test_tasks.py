@@ -164,6 +164,23 @@ class WrongTypeTest(unittest.TestCase):
             self.assertTrue(r.json()["error"])
         self.assertEqual(client.get("/api/tasks").status_code, 200)
 
+    def test_unknown_role_is_refused_with_the_roles_that_exist(self):
+        """無い役職は、使える役職を添えた理由で断る（MCP の足す・変える、API は 400）。"""
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+        from company import server  # noqa: PLC0415
+        t = tasks.add("仕事")
+        for out in (controls.dispatch("task_add", {"title": "x", "role": "エンジニア"}),
+                    controls.dispatch("task_update", {"id": t["id"], "role": "../agents/ceo"})):
+            self.assertIn("builder", out["error"])
+        client = TestClient(server.app, base_url="http://127.0.0.1")
+        self.assertEqual(client.post("/api/tasks", json={"title": "x", "role": "エンジニア"}).status_code, 400)
+        self.assertEqual(client.post(f"/api/tasks/{t['id']}", json={"role": "エンジニア"}).status_code, 400)
+        self.assertEqual([r["role"] for r in tasks.listing()], ["ceo"])
+
+    def test_internal_callers_fall_back_to_the_default_role(self):
+        """監視や外のタスク管理が、無い役職で積んだときは、仕事を捨てずに種類の既定の担当に回す。"""
+        self.assertEqual(tasks.add("落ちた", role="いない人", kind="トラブル")["role"], "ops")
+
 
 if __name__ == "__main__":
     unittest.main()
