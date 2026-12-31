@@ -54,6 +54,9 @@ class FakeLLM:
                     self._send(500, {"error": "台本が尽きました"})
                     return
                 step = outer.script.pop(0)
+                if "body" in step:  # 失敗の返事や、形の違う返事をそのまま返す
+                    self._send(step.get("status", 200), step["body"])
+                    return
                 message = {"role": "assistant", "content": step.get("text")}
                 if "tool" in step:
                     name, args = step["tool"]

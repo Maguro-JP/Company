@@ -1,0 +1,102 @@
+"""実行の結末（Run.status）が、本当に起きたことと合っているかを確かめる試験。
+
+done は「最後まで終わり、答えがある」ときだけ。途中で落ちた・打ち切られた・空だった実行が done になると、
+やっていない仕事のタスクが完了になり、外の GitHub の Issue まで閉じてしまう。
+偽の LLM サーバーに本物のプロバイダと本物の _execute を向けて、最後のタスクの帳簿まで通す。
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from company import config as config_module  # noqa: E402
+from company import runner, task_links, tasks  # noqa: E402
+from company import tools as toolkit  # noqa: E402
+from tests.test_loop import FakeLLM  # noqa: E402
+
+LOOK = ("list_files", {})
+
+
+class OutcomeCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for target, name, value in (
+            (toolkit, "ROOT", self.dir),
+            (runner, "SETTINGS_PATH", self.dir / "settings.json"),
+            (runner, "RUNS_DIR", self.dir / "runs"),
+            (runner, "DECISIONS_DIR", self.dir / "decisions"),
+            (config_module, "RUNS_PATH", self.dir / "runs.csv"),
+            (tasks, "TASKS_PATH", self.dir / "tasks.json"),
+        ):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def execute(self, script, roles=("ceo",), kind="role", **settings):
+        """台本の通りに答える相手で、_execute を最後まで回す（スレッドにせず、その場で終わりまで待つ）。"""
+        llm = FakeLLM(script)
+        self.addCleanup(llm.close)
+        runner.save_settings({"provider": "openai_compatible", "base_url": llm.url, "model": "fake", **settings})
+        run = runner.Run(id="r1", kind=kind, target="t", started_at="2026-01-01T00:00:00")
+        runner._execute(run, list(roles), "build", "調べて")
+        self.llm = llm
+        return run
+
+    def sync_task(self, run):
+        """外（GitHub）から来た仕事をその実行に割り当てて帳簿を進める。帳簿の行と、向こうを閉じに行った回数を返す。"""
+        row = tasks.add("外から来た仕事")
+        tasks.update(row["id"], status="doing", run_id=run.id, source="link1", ext_id="5")
+        with mock.patch.object(task_links, "push_done") as push:
+            tasks.sync({run.id: run})
+        return next(r for r in tasks.listing() if r["id"] == row["id"]), push.call_count
+
+
+class FailedMidwayTest(OutcomeCase):
+    """core-5: 前置きだけで落ちた実行と、空の答えの実行を完了にしない。"""
+
+    def test_error_after_narration_is_error_and_narration_is_not_the_result(self):
+        """前置きと道具のあとで相手が断ったら error。前置きは画面の出来事には残し、成果には入れない。"""
+        run = self.execute([{"text": "まず読みます。", "tool": LOOK}, {"status": 401, "body": {"error": "no"}}])
+        self.assertEqual(run.status, "error")
+        self.assertEqual(run.final_texts(), [])
+        self.assertIn("まず読みます。", [e["text"] for e in run.events if e["type"] == "text"])
+        row, pushed = self.sync_task(run)
+        self.assertEqual((row["status"], pushed), ("failed", 0))
+        self.assertNotIn("まず読みます", row["result"])
+
+    def test_cycle_failing_midway_writes_no_record(self):
+        """サイクルの途中で落ちたら、前置きを意思決定記録に残さず、次の役職にも進まない。"""
+        run = self.execute([{"text": "まず読みます。", "tool": LOOK}, {"status": 401, "body": {"error": "no"}},
+                            {"text": "builder の答え"}], roles=("ceo", "builder"), kind="cycle")
+        self.assertEqual(run.status, "error")
+        self.assertFalse((self.dir / "decisions").exists())
+        self.assertEqual(len(self.llm.requests), 2)
+
+    def test_empty_answer_is_asked_once_more_then_error(self):
+        """空の返事は 1 回だけ言い直させ、それでも空なら error。"""
+        run = self.execute([{"text": ""}, {"text": None}, {"text": "3 回目は聞かない"}])
+        self.assertEqual(run.status, "error")
+        self.assertEqual(len(self.llm.requests), 2)
+
+    def test_answer_after_an_empty_reply_is_done(self):
+        """言い直して答えが来たら done。"""
+        run = self.execute([{"text": ""}, {"text": "答えです"}])
+        self.assertEqual((run.status, run.final_texts()[0]["text"]), ("done", "答えです"))
+
+    def test_error_body_with_http_200_is_error(self):
+        """HTTP 200 で本文が {"error": ...} の返事を、空の答えではなく相手の失敗として扱い、理由を出す。"""
+        run = self.execute([{"status": 200, "body": {"error": {"message": "no such engine"}}}])
+        self.assertEqual(run.status, "error")
+        self.assertTrue(any("no such engine" in e["text"] for e in run.events if e["type"] == "error"))
+
+
+if __name__ == "__main__":
+    unittest.main()

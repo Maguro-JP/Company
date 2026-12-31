@@ -245,7 +245,7 @@ class Run:
         """役職ごとの最後の text（成果の要約）。履歴の一覧に出す。"""
         out: dict[str, str] = {}
         for ev in self.events:
-            if ev.get("type") == "text" and ev.get("role"):
+            if ev.get("type") == "text" and ev.get("role") and not ev.get("interim"):  # 道具と一緒に出た前置きは成果ではない
                 out[ev["role"]] = str(ev.get("text", ""))
         return [{"role": r, "text": t} for r, t in out.items()]
 
@@ -490,8 +490,8 @@ def _execute(run: Run, roles: list[str], cadence: str, instruction: str | None) 
             if result.stopped_reason == "stopped":
                 status = "stopped"
                 break
-            if result.stopped_reason == "error" and not result.final_text:
-                # 答えが無いまま落ちたのに「完了」と記録すると、タスクが空の結果で完了になる
+            if result.stopped_reason == "error":
+                # 途中で落ちたのに「完了」と記録すると、やっていない仕事のタスクが完了になる
                 status = "error"
                 break
             reports.append((load_agent(role).title, result.final_text))

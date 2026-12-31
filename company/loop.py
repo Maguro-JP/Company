@@ -99,6 +99,7 @@ def run_loop(
     tool_calls_total = 0
     final_text = ""
     malformed = 0
+    empty = 0
 
     for turn in range(1, max_turns + 1):
         if stop is not None and stop.is_set():
@@ -141,13 +142,17 @@ def run_loop(
 
         usage["input"] += result.usage.get("input", 0)
         usage["output"] += result.usage.get("output", 0)
-        history.append(result.assistant_message)
+        if result.text or result.tool_calls:  # 空の発言を積むと、次の依頼ごと断る相手がある
+            history.append(result.assistant_message)
+
+        # 道具の呼び出しの無い、読める文だけが答え。道具と一緒に出た文（「まず読みます」など）は途中の文で、
+        # 答えとして扱うと、そのあとで落ちた実行に成果があるように見える
+        answered = bool(result.text) and not result.tool_calls and "<tool_call>" not in result.text
 
         spent = usage["input"] + usage["output"]
-        if max_total_tokens and spent >= max_total_tokens:
-            if result.text:
-                final_text = result.text
-                emit({"type": "text", "role": role, "text": result.text, "turn": turn})
+        if max_total_tokens and spent >= max_total_tokens and not answered:  # 答えまで来ていれば、上限を超えても終わった仕事
+            if result.text and result.tool_calls:
+                emit({"type": "text", "role": role, "text": result.text, "turn": turn, "interim": True})
             emit({"type": "status", "role": role,
                   "text": f"トークン上限 {max_total_tokens} に達したので止めました（使用 {spent}）"})
             return LoopResult(final_text, turn, tool_calls_total, usage, "budget")
@@ -172,9 +177,24 @@ def run_loop(
         # 成功したターンを挟んでも累積のまま数えると、別々の失敗で止まってしまう
         malformed = 0
 
+        # 文も道具も無い返事。答えが無いのに「完了」とすると、やっていない仕事が終わったことになる
+        if not result.text and not result.tool_calls:
+            empty += 1
+            if empty >= 2:
+                emit({"type": "error", "role": role, "text": "模型の返事が 2 回続けて空でした。答えが無いので完了にしません"})
+                return LoopResult("", turn, tool_calls_total, usage, "error")
+            emit({"type": "status", "role": role, "text": "返事が空だったので、もう一度だけ聞きます"})
+            history.append(provider.user_message("返事が空でした。道具を使うか、指示への答えを文で書いてください。"))
+            continue
+        empty = 0
+
         if result.text:
-            final_text = result.text
-            emit({"type": "text", "role": role, "text": result.text, "turn": turn})
+            event = {"type": "text", "role": role, "text": result.text, "turn": turn}
+            if result.tool_calls:
+                event["interim"] = True  # 画面には出すが、成果（Run.final_texts）には数えない
+            else:
+                final_text = result.text
+            emit(event)
 
         if not result.tool_calls:
             emit({"type": "status", "role": role, "text": f"完了（{turn} ターン, {tool_calls_total} ツール呼び出し）"})
@@ -210,16 +230,16 @@ def run_loop(
         history.extend(provider.tool_results(results))
 
     emit({"type": "status", "role": role, "text": f"ターン上限 {max_turns} に達しました"})
-    if not final_text:
-        # 道具を呼び続けて文を 1 つも出さずに上限に来た（Windows の実走 run 37）。道具を渡さず、答えだけを 1 回書かせる
-        try:
-            history.append(provider.user_message("ターンの上限です。道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
-            last = provider.complete(system, history, [], temperature)
-            if last.text:
-                final_text = last.text
-                emit({"type": "text", "role": role, "text": last.text, "turn": max_turns + 1})
-                for k, v in (last.usage or {}).items():
-                    usage[k] = usage.get(k, 0) + int(v or 0)
-        except Exception as exc:  # noqa: BLE001  # 答えを書かせる 1 回は失敗しても止めない
-            emit({"type": "status", "role": role, "text": f"最後の答えを書かせられませんでした: {exc}"})
+    # 道具を呼び続けて答えを出さずに上限に来た（Windows の実走 run 37）。道具を渡さず、答えだけを 1 回書かせる。
+    # 途中で前置きを出していても、それは答えではないので必ず書かせる
+    try:
+        history.append(provider.user_message("ターンの上限です。道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
+        last = provider.complete(system, history, [], temperature)
+        for k, v in (last.usage or {}).items():
+            usage[k] = usage.get(k, 0) + int(v or 0)
+        if last.text and not last.tool_calls and "<tool_call>" not in last.text:
+            final_text = last.text
+            emit({"type": "text", "role": role, "text": last.text, "turn": max_turns + 1})
+    except Exception as exc:  # noqa: BLE001  # 答えを書かせる 1 回は失敗しても止めない
+        emit({"type": "status", "role": role, "text": f"最後の答えを書かせられませんでした: {exc}"})
     return LoopResult(final_text, max_turns, tool_calls_total, usage, "max_turns")

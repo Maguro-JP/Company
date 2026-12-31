@@ -204,6 +204,14 @@ class OpenAICompatibleProvider:
                 for t in tools
             ]
         data = self._request("/chat/completions", payload)
+        if not data.get("choices") and data.get("error"):
+            # HTTP 200 のまま、本文で失敗を伝える相手がある。空の答えとして受けると、失敗の理由が消える
+            err = data["error"]
+            code = err.get("code") if isinstance(err, dict) else None
+            detail = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+            if isinstance(code, int) and code >= 400:
+                raise http_error(f"{self.base_url}/chat/completions", code, detail)
+            raise ProviderError(f"相手が失敗を返しました: {detail[:300]}")
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         calls: list[ToolCall] = []
