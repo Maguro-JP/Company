@@ -218,6 +218,12 @@ def _do(job: dict[str, Any], day: Day) -> None:
     day.run_id = run.id
 
 
+def _owner_chose_ai(settings: dict[str, Any]) -> bool:
+    """全体か、どれかの役職で、オーナーが AI を選んであるか。"""
+    return bool(settings.get("model") or settings.get("provider") != "builtin" or any(
+        isinstance(o, dict) and (o.get("model") or o.get("provider")) for o in (settings.get("roles") or {}).values()))
+
+
 class Workday:
     def __init__(self, clock: Callable[[], datetime] = datetime.now) -> None:
         self.clock = clock
@@ -244,9 +250,7 @@ class Workday:
         取り終えたら設定に入れる。オーナーに設定をさせずに、積まれた仕事を始められるようにするため。
         オーナーが選んだ物があれば何もしない（取っている間に選んだときも、その選択を残す）。"""
         settings = runner.load_settings()
-        chosen = settings.get("model") or settings.get("provider") != "builtin" or any(
-            isinstance(o, dict) and (o.get("model") or o.get("provider")) for o in (settings.get("roles") or {}).values())
-        if chosen:
+        if _owner_chose_ai(settings):
             self._download, self._model_note, self._model_next = None, "", None
             return
         d = self._download
@@ -406,7 +410,8 @@ class Workday:
         tasks.recover_orphans({r.id: r for r in runner.REGISTRY.all()})
         blocked = _not_ready("ceo")   # 最初の見回りまでの間も、待っている理由を画面に出す
         if blocked:
-            self._wait_for_ai(blocked)
+            self._wait_for_ai(blocked if _owner_chose_ai(runner.load_settings())
+                              else "まもなく、この機械に合うモデルを確かめて用意します。設定で選ぶこともできます")
 
         def loop() -> None:
             time.sleep(FIRST_DELAY)

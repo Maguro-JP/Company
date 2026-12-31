@@ -227,6 +227,12 @@ class ModelReadyTest(CompanyCase):
         self.assertEqual(self.task(t["id"])["status"], "done")
         self.assertEqual(len(self.downloads.asked), 1)
 
+    def test_state_tells_the_wait_before_the_first_round(self):
+        """起動してから最初の見回りまでの間も、「出社前」ではなく、AI を待っていて自動で用意することを出す。"""
+        with mock.patch.object(workday.threading, "Thread"):
+            self.w.start()
+        self.assertRegex(self.w.status()["state"], "^AI の準備待ち（まもなく")
+
     def test_small_disk_is_told_and_nothing_is_fetched(self):
         """空きがモデルの大きさの 2 倍より少ないときは、取らずに、空きが足りないことを state に出す。"""
         self.free = 491400032 * 2 - 1
