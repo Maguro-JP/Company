@@ -49,8 +49,8 @@ class WorkspaceLockTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
-        self.lock = app.WorkspaceLock(self.home / "logs" / "app.lock")
+        self.work = Path(tmp.name)
+        self.lock = app.WorkspaceLock(self.work / "logs" / "app.lock")
         self.addCleanup(self.lock.release)
 
     def _other(self) -> app.WorkspaceLock:
@@ -73,13 +73,13 @@ class WorkspaceLockTest(unittest.TestCase):
         """1 つ目が口を書く前に落ちたら、待っていた 2 つ目が会社を動かす。"""
         self.assertTrue(self.lock.acquire())
         with mock.patch.object(app.time, "sleep", side_effect=lambda _: self.lock.release()):
-            self.assertIsNone(app._claim_workspace(self._other(), self.home))
+            self.assertIsNone(app._claim_workspace(self._other(), self.work))
 
     def test_hung_first_is_reported_not_doubled(self):
         """1 つ目が応答しないままなら、2 つ目を動かさずに理由を出す。"""
         self.assertTrue(self.lock.acquire())
         with self.assertRaisesRegex(RuntimeError, "応答しません"):
-            app._claim_workspace(self._other(), self.home, timeout=0)
+            app._claim_workspace(self._other(), self.work, timeout=0)
 
     def test_held_and_broken_lock_are_told_apart(self):
         """Windows の「使用中」（EACCES）は二重の起動。鍵を使えない置き場（ENOLCK）は、起動を止めない。"""
@@ -87,14 +87,14 @@ class WorkspaceLockTest(unittest.TestCase):
             self.assertFalse(self.lock.acquire())
         with mock.patch.object(app, "_lock_byte", side_effect=OSError(errno.ENOLCK, "使えない")), \
              mock.patch.object(sys, "stderr"):
-            self.assertIsNone(app._claim_workspace(self.lock, self.home))
+            self.assertIsNone(app._claim_workspace(self.lock, self.work))
 
     def test_second_start_shows_the_running_screen(self):
         """2 つ目は、動いている口をアプリのウィンドウで開く。pywebview が無いときと --browser のときはブラウザで開く。"""
         url = "http://127.0.0.1:1234"
         for argv, window, browser in (([], True, False), ([], False, True), (["--browser"], True, True)):
             with self.subTest(argv=argv, window=window), \
-                 mock.patch.dict("os.environ", {"COMPANY_HOME": str(self.home)}), \
+                 mock.patch.dict("os.environ", {"COMPANY_HOME": str(self.work)}), \
                  mock.patch.object(app, "_LOCK", None), mock.patch("builtins.print"), \
                  mock.patch.object(app, "_claim_workspace", return_value=url), \
                  mock.patch.object(app, "_prepare_workspace") as prepare, \
@@ -114,17 +114,17 @@ class WorkspaceGitNameTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name) / "ws"
+        self.work = Path(tmp.name) / "ws"
         self.config = Path(tmp.name) / "gitconfig"
         self.config.write_text("", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(COMPANY_HOME=str(self.home), GIT_CONFIG_GLOBAL=str(self.config), GIT_CONFIG_NOSYSTEM="1")
+        env.update(COMPANY_HOME=str(self.work), GIT_CONFIG_GLOBAL=str(self.config), GIT_CONFIG_NOSYSTEM="1")
         patch = mock.patch.dict("os.environ", env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
 
     def _git(self, *args: str) -> str:
-        done = subprocess.run(["git", *args], cwd=self.home, capture_output=True, encoding="utf-8")
+        done = subprocess.run(["git", *args], cwd=self.work, capture_output=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
@@ -153,16 +153,16 @@ class SecondStartTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name) / "ws"
+        self.work = Path(tmp.name) / "ws"
         self.registry = Path(tmp.name) / "services.json"
-        self.env = {**os.environ, "COMPANY_HOME": str(self.home), "MAGURO_SERVICES": str(self.registry),
+        self.env = {**os.environ, "COMPANY_HOME": str(self.work), "MAGURO_SERVICES": str(self.registry),
                     "HOME": tmp.name, "USERPROFILE": tmp.name, "PYTHONIOENCODING": "utf-8"}
 
     def _start(self) -> tuple[subprocess.Popen, str]:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        out = (self.home.parent / f"out-{port}.txt").open("wb")
+        out = (self.work.parent / f"out-{port}.txt").open("wb")
         self.addCleanup(out.close)
         proc = subprocess.Popen([sys.executable, "-u", app.__file__, "--no-open", "--port", str(port)],
                                 env=self.env, stdout=out, stderr=subprocess.STDOUT)
@@ -186,7 +186,7 @@ class SecondStartTest(unittest.TestCase):
         """2 つ目は、作業中のタスクも登録簿も変えずに終わる。1 つ目が落ちたあと（鍵のファイルは残る）は起動できる。"""
         first, url = self._start()
         self._wait_registered(first, url)
-        book = self.home / "data" / "tasks.json"
+        book = self.work / "data" / "tasks.json"
         book.write_text(json.dumps([{"id": "t1", "title": "作業中", "role": "builder", "status": "doing",
                                      "run_id": "liverun1", "priority": 2, "created": "2026-01-01T00:00:00"}]), encoding="utf-8")
 
