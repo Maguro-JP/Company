@@ -160,9 +160,9 @@ def sync(owner: str, token: str = "", manual_names: set[str] | None = None) -> d
             "private_included": bool(token), "file": str(GENERATED_PATH)}
 
 
-def stale(repos: list[dict[str, Any]], days: int = 90) -> list[str]:
-    """この日数より長く push の無いリポジトリ。助言の材料。"""
-    now = datetime.now(timezone.utc)
+def stale(repos: list[dict[str, Any]], days: int = 90, now: datetime | None = None) -> list[str]:
+    """この日数より長く push の無いリポジトリ。助言の材料。now は試験で時計を止めるための物（省けば今）。"""
+    now = now or datetime.now(timezone.utc)
     out = []
     for r in repos:
         if r.get("archived") or r.get("fork") or not r.get("pushed_at"):
