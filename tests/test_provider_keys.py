@@ -69,6 +69,21 @@ class SavedKeyTest(unittest.TestCase):
         runner.save_settings({"provider": "openai", "api_key": runner.KEPT})
         self.assertEqual(runner.load_settings()["api_key"], "sk-OPENAI")
 
+    def test_the_screen_switching_with_an_empty_key_field_gets_the_remembered_key(self):
+        """画面は、サービスを替えると鍵の欄を空にして保存する。前にそのサービス用に入れた鍵は、入れ直させない。"""
+        runner.save_settings({"provider": "openai", "api_key": "sk-OPENAI"})
+        runner.save_settings({"provider": "groq", "api_key": ""})
+        self.assertEqual(runner.load_settings()["api_key"], "")
+        runner.save_settings({"provider": "groq", "api_key": "gsk-GROQ"})
+        runner.save_settings({"provider": "openai", "api_key": ""})
+        self.assertEqual(runner.load_settings()["api_key"], "sk-OPENAI")
+        runner.save_settings({"provider": "groq", "api_key": ""})
+        self.assertEqual(runner.load_settings()["api_key"], "gsk-GROQ")
+        runner.save_settings({"api_key": ""})   # 同じサービスのまま空にしたら、鍵を消す
+        runner.save_settings({"provider": "openai"})
+        runner.save_settings({"provider": "groq"})
+        self.assertEqual(runner.load_settings()["api_key"], "")
+
     def test_switching_service_alone_also_drops_the_old_key(self):
         runner.save_settings({"provider": "openai", "api_key": "sk-OPENAI"})
         runner.save_settings({"provider": "groq"})

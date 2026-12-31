@@ -130,7 +130,7 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
         kept = dict(current.get("saved_keys") or {}) if isinstance(current.get("saved_keys"), dict) else {}
         if current.get("api_key"):
             kept[old] = current["api_key"]
-        if patch.get("api_key") in (None, KEPT):
+        if patch.get("api_key") in (None, "", KEPT):   # 画面は、サービスを替えると鍵の欄を空にして送ってくる
             patch["api_key"] = kept.get(new, "")
         kept.pop(new, None)
         patch["saved_keys"] = kept
