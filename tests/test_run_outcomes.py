@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from company import config as config_module  # noqa: E402
-from company import runner, task_links, tasks  # noqa: E402
+from company import loop, runner, task_links, tasks  # noqa: E402
 from company import tools as toolkit  # noqa: E402
 from tests.test_loop import FakeLLM  # noqa: E402
 
@@ -131,6 +131,19 @@ class CutOffTest(OutcomeCase):
         run = self.execute([{"text": "答えです。"}], max_tokens_per_run=10)
         row, pushed = self.sync_task(run)
         self.assertEqual((run.status, row["status"], pushed), ("done", "done", 1))
+
+
+class TransientTest(OutcomeCase):
+    """core-6: 一時の失敗 1 回で、サイクルを丸ごと落とさない。"""
+
+    def test_one_503_does_not_end_the_cycle(self):
+        """ceo の 1 回の 503 をやり直して、builder まで回り、記録が残る。"""
+        with mock.patch.object(loop, "_wait", lambda stop, seconds: False, create=True):
+            run = self.execute([{"status": 503, "body": {"error": "busy"}}, {"text": "ceo の答え"}, {"text": "builder の答え"}],
+                               roles=("ceo", "builder"), kind="cycle")
+        self.assertEqual(run.status, "done")
+        self.assertEqual([r["text"] for r in run.final_texts()], ["ceo の答え", "builder の答え"])
+        self.assertEqual(len(list((self.dir / "decisions").glob("*.md"))), 1)
 
 
 if __name__ == "__main__":

@@ -12,11 +12,32 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .providers import Provider, ProviderError, ToolCall
+from .providers import Provider, ProviderError, ToolCall, Turn
 from .tools import ToolFn, ToolSpec
 
 Event = dict[str, Any]
 Emit = Callable[[Event], None]
+
+
+# 待てば直ることがある失敗。鍵の誤りや枠切れは待っても直らないので入れない。
+# Anthropic は SDK が自分でやり直し、種類も付かないので、ここでは二重にやり直さない
+RETRY_KINDS = ("rate_limited", "unavailable", "timeout")
+RETRY_WAITS = (2, 8, 30)      # 推測の値。やり直す前に待つ秒数。並べた数だけやり直す
+RETRY_TOTAL_SECONDS = 900     # 推測の値。1 回の失敗に何分もかかる相手（生成の時間切れ）に、回数の分だけ付き合わない
+
+_now = time.monotonic
+
+
+def _wait(stop: threading.Event | None, seconds: float) -> bool:
+    """待つ。待つ間に止められたら、すぐ True で戻る。試験はここを差し替えて、実際には待たない。"""
+    if stop is None:
+        time.sleep(seconds)
+        return False
+    return stop.wait(seconds)
+
+
+class _Stopped(Exception):
+    """やり直しを待つ間に止められた。"""
 
 
 @dataclass
@@ -95,6 +116,25 @@ def run_loop(
 
     # 流せるプロバイダ（内蔵エンジン）だけが見る。他は属性を無視する
     provider.on_delta = on_delta  # type: ignore[attr-defined]
+
+    def ask(messages: list[Any], offered: list[ToolSpec]) -> Turn:
+        """モデルに聞く。一時の失敗だけ、間を空けてやり直す（道具はやり直さないので、書き込みが 2 回になることは無い）。"""
+        began = _now()
+        for seconds in RETRY_WAITS:
+            try:
+                return provider.complete(system, messages, offered, temperature)
+            except ProviderError as exc:
+                if exc.kind not in RETRY_KINDS or _now() - began > RETRY_TOTAL_SECONDS:
+                    raise
+                emit({"type": "status", "role": role, "text": f"{seconds} 秒待ってから、もう一度聞きます: {exc}"})
+            if _wait(stop, seconds):
+                raise _Stopped
+        return provider.complete(system, messages, offered, temperature)
+
+    def stopped(turns: int) -> LoopResult:
+        emit({"type": "status", "role": role, "text": "停止しました"})
+        return LoopResult(final_text, turns, tool_calls_total, usage, "stopped")
+
     usage = {"input": 0, "output": 0}
     tool_calls_total = 0
     final_text = ""
@@ -103,13 +143,14 @@ def run_loop(
 
     for turn in range(1, max_turns + 1):
         if stop is not None and stop.is_set():
-            emit({"type": "status", "role": role, "text": "停止しました"})
-            return LoopResult(final_text, turn - 1, tool_calls_total, usage, "stopped")
+            return stopped(turn - 1)
 
         started = time.time()
         turn_box["n"] = turn
         try:
-            result = provider.complete(system, history, specs, temperature)
+            result = ask(history, specs)
+        except _Stopped:
+            return stopped(turn - 1)
         except ProviderError as exc:
             # 道具の結果が積もって文脈に入りきらなくなった。人ならメモを見返して結論を書く場面なので、
             # 途中の往復を落とし、道具なしで答えだけを書かせる（3B・8192 の実走で 3 回目の道具のあとに起きた）
@@ -126,7 +167,9 @@ def run_loop(
                 history = [provider.user_message(task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + notes +
                                                  "\n\n道具は使わずに、答えだけを短く書いてください。")]
                 try:
-                    result = provider.complete(system, history, [], temperature)
+                    result = ask(history, [])
+                except _Stopped:
+                    return stopped(turn - 1)
                 except ProviderError as exc2:
                     emit({"type": "error", "role": role, "text": str(exc2)})
                     return LoopResult(final_text, turn, tool_calls_total, usage, "error")
@@ -229,17 +272,21 @@ def run_loop(
             })
         history.extend(provider.tool_results(results))
 
+    if stop is not None and stop.is_set():  # 最後のターンの道具の間に止められたら、答えを書かせに行かない
+        return stopped(max_turns)
     emit({"type": "status", "role": role, "text": f"ターン上限 {max_turns} に達しました"})
     # 道具を呼び続けて答えを出さずに上限に来た（Windows の実走 run 37）。道具を渡さず、答えだけを 1 回書かせる。
     # 途中で前置きを出していても、それは答えではないので必ず書かせる
     try:
         history.append(provider.user_message("ターンの上限です。道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
-        last = provider.complete(system, history, [], temperature)
+        last = ask(history, [])
         for k, v in (last.usage or {}).items():
             usage[k] = usage.get(k, 0) + int(v or 0)
         if last.text and not last.tool_calls and "<tool_call>" not in last.text:
             final_text = last.text
             emit({"type": "text", "role": role, "text": last.text, "turn": max_turns + 1})
+    except _Stopped:
+        return stopped(max_turns)
     except Exception as exc:  # noqa: BLE001  # 答えを書かせる 1 回は失敗しても止めない
         emit({"type": "status", "role": role, "text": f"最後の答えを書かせられませんでした: {exc}"})
     return LoopResult(final_text, max_turns, tool_calls_total, usage, "max_turns")

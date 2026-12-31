@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +18,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from company import config as config_module  # noqa: E402
 from company import providers, runner, server  # noqa: E402
 from company import tools as toolkit  # noqa: E402
+from company.providers import OpenAICompatibleProvider, ProviderError  # noqa: E402
 from tests.test_loop import FakeLLM  # noqa: E402
 
 
@@ -116,6 +119,39 @@ class RoleAssignmentThroughRunTest(unittest.TestCase):
     def test_providers_endpoint(self):
         ids = [p["id"] for p in self.client.get("/api/providers").json()["providers"]]
         self.assertIn("openrouter", ids)
+
+
+class BrokenReplyTest(unittest.TestCase):
+    """core-6: JSON でない返事と、途中で切れた返事が、生の例外でなく人の言葉の ProviderError（やり直せる種類）になる。"""
+
+    def _serve(self, body: bytes, length: int):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_port}"
+
+    def test_openai_compatible_and_gemini(self):
+        from company.gemini import GeminiProvider
+        html = "<html>混雑中</html>".encode()
+        for name, body, length, word in (("html", html, len(html), "JSON"), ("cut", b'{"cho', 500, "途中で切れました")):
+            url = self._serve(body, length)
+            for p in (OpenAICompatibleProvider(url, "m"), GeminiProvider("m", "k", base_url=url)):
+                with self.subTest(reply=name, provider=p.name), self.assertRaises(ProviderError) as ctx:
+                    p.complete("s", [p.user_message("q")], [], 0.0)
+                self.assertEqual(ctx.exception.kind, "unavailable")
+                self.assertIn(word, str(ctx.exception))
 
 
 if __name__ == "__main__":

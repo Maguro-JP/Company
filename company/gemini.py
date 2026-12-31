@@ -7,13 +7,14 @@ GeminiProvider は会社を Gemini で回すため、company_tool_declarations �
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
-from .providers import ProviderError, ToolCall, ToolSpec, Turn, explain_network_error, http_error
+from .providers import ProviderError, ToolCall, ToolSpec, Turn, explain_network_error, http_error, read_reply
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -26,7 +27,7 @@ def _request(method: str, path: str, api_key: str, payload: dict | None = None,
                                  headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return read_reply(url, resp.read())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         try:
@@ -36,8 +37,11 @@ def _request(method: str, path: str, api_key: str, payload: dict | None = None,
         if exc.code in (400, 401, 403) and "API key" in msg:
             raise ProviderError("AI Studio の API キーが無効です。https://aistudio.google.com/apikey で発行したキーを「設定」に入れてください。") from exc
         raise http_error(url, exc.code, msg) from exc
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"Gemini API に接続できません: {explain_network_error(exc.reason)}", "unavailable") from exc
+    except (urllib.error.URLError, OSError) as exc:  # 本文を待つ間の時間切れは、URLError でなく素の TimeoutError で来る
+        reason = getattr(exc, "reason", exc)
+        raise ProviderError(f"Gemini API に接続できません: {explain_network_error(reason)}", "unavailable") from exc
+    except http.client.HTTPException as exc:
+        raise ProviderError(f"Gemini API の返事が途中で切れました。（{type(exc).__name__}）", "unavailable") from exc
 
 
 def _schema(parameters: dict[str, Any]) -> dict[str, Any]:
