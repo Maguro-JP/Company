@@ -47,7 +47,13 @@ class ReposTest(unittest.TestCase):
             self.assertIn("NetVision", org.manual_names())
 
     def test_stale(self):
-        self.assertEqual(repos.stale(FAKE, days=90), ["FX"])
+        """90 日より長く push の無いリポジトリだけを返す。時計は止めて渡す（今の日付に頼ると、日がたつだけで落ちる）。"""
+        from datetime import datetime, timezone
+        early = datetime(2026, 12, 1, tzinfo=timezone.utc)      # NetVision の最後の push（10/1）から 61 日
+        self.assertEqual(repos.stale(FAKE, days=90, now=early), ["FX"])
+        late = datetime(2027, 1, 15, tzinfo=timezone.utc)       # 同じく 106 日。90 日を過ぎたら挙がる
+        self.assertEqual(repos.stale(FAKE, days=90, now=late), ["FX", "NetVision"])
+        self.assertIn("FX", repos.stale(FAKE, days=90))         # now を省いても動く（今の時計）
 
     def test_sync_uses_fake_fetch(self):
         with tempfile.TemporaryDirectory() as d:

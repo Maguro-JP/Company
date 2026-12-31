@@ -332,13 +332,28 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-026 main の Windows の実走が、モデルを 15 分で取れずに落ちた（run 96）
 - 重さ: 重い
-- 状態: 修正中
+- 状態: 修正済み
 - 見つけた日: 2026-12-31 08:07
 - 知った所: 自分で気づいた（2026-12-31 の Actions の確認）
 - Issue: #71
 - 症状: main の Windows の実走が、モデルを 15 分で取れずに落ちた（run 96）
 - 再現の手順: setup.yml の windows のジョブ。/api/download のあと 15 分待っても qwen2.5-coder-3b が downloaded にならない。取れなかった理由は出していなかった
-- 直したコミット:
+- 直したコミット: 57c2e0e
 - 修正版:
-- 直した日:
+- 直した日: 2026-12-31 08:20
 - 担当: 親（2026-12-31 08:07）
+- 根拠: run 96 は同じコミットの動かし直しで success（build・android・windows）。落ちた回は取り込みが 15 分で終わらなかった。PR #72 のブランチの実走（56b1967）も windows が success。取れなかったときの理由を出す手順を setup.yml に足した
+
+## B-027 全部の試験が、2026-12-31 から test_stale で落ちる（試験が今の時計に頼っている）
+- 重さ: 重い
+- 状態: 修正済み
+- 見つけた日: 2026-12-31 23:15
+- 知った所: 自分で気づいた（2026-12-31 のクオリティアップの検査）
+- Issue: #73
+- 症状: 全部の試験が、2026-12-31 から test_stale で落ちる（試験が今の時計に頼っている）
+- 再現の手順: python3 -m unittest tests.test_repos。試験の見本の NetVision の最後の push（2026-10-01）から 90 日を過ぎた日に、stale が NetVision も返す。Windows の実走は同梱の Python で試験を流すので、次の main の実走が落ちる
+- 直したコミット: a7415b2
+- 修正版:
+- 直した日: 2026-12-31 23:15
+- 担当: 親（2026-12-31 23:15）
+- 根拠: 直す前は python3 -m unittest tests.test_repos が FAILED (failures=1)（['FX', 'NetVision'] != ['FX']）。直したあとは Ran 5 tests OK。時計を止めた 2 つの日付（61 日と 106 日）で確かめる形にした
