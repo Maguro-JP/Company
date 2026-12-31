@@ -24,13 +24,26 @@ WATCHES_PATH = DATA_DIR / "watches.json"
 INTERVAL_MIN = 5
 TIMEOUT = 10
 _LOCK = threading.Lock()
+_told = ""  # check_all が最後に知らせた、一覧を読み書きできない理由。5 分おきに同じ行を積まないために覚える
 
 
-def _load(path: Path | None = None) -> list[dict[str, Any]]:
+class WatchesReadError(RuntimeError):
+    """既存の監視の一覧を読めないため、書き換えを中止する。"""
+
+
+def _load(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    """strict は、書き換える前の読み込みに使う。読めない物を空とみなして上書きすると、元の監視が全部消えるため。"""
+    path = path or WATCHES_PATH
     try:
-        rows = json.loads((path or WATCHES_PATH).read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
-    except (OSError, json.JSONDecodeError):
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("id") and r.get("target") for r in rows):
+            raise ValueError("監視の一覧ではありません")
+        return rows
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise WatchesReadError(f"監視の一覧（{path.name}）を読めないため、元のファイルを変更しませんでした: {exc}") from exc
         return []
 
 
@@ -86,7 +99,10 @@ def add(target: str, name: str = "", path: Path | None = None) -> dict[str, Any]
     row = {"id": uuid.uuid4().hex[:6], "kind": kind, "target": target, "name": name.strip() or target,
            "status": "unknown", "detail": "", "checked": "", "since": ""}
     with _LOCK:
-        rows = _load(path)
+        try:
+            rows = _load(path, strict=True)
+        except WatchesReadError as exc:
+            return {"error": str(exc)}
         rows.append(row)
         _save(rows, path)
     return row
@@ -94,7 +110,10 @@ def add(target: str, name: str = "", path: Path | None = None) -> dict[str, Any]
 
 def remove(watch_id: str, path: Path | None = None) -> dict[str, Any]:
     with _LOCK:
-        rows = _load(path)
+        try:
+            rows = _load(path, strict=True)
+        except WatchesReadError as exc:
+            return {"error": str(exc)}
         left = [r for r in rows if r["id"] != watch_id]
         if len(left) == len(rows):
             return {"error": f"監視がありません: {watch_id}"}
@@ -119,7 +138,7 @@ def _probe_url(url: str) -> tuple[bool, str]:
 
 
 def _probe(row: dict[str, Any]) -> tuple[bool, str]:
-    if row["kind"] == "url":
+    if row.get("kind") == "url":
         return _probe_url(row["target"])
     p = partners.get(row["target"])
     if not p:
@@ -128,11 +147,23 @@ def _probe(row: dict[str, Any]) -> tuple[bool, str]:
     return bool(r.get("alive")), str(r.get("detail") or "")
 
 
+def _tell(reason: str) -> list[dict[str, Any]]:
+    """一覧そのものを読み書きできない理由を、変わったときだけ 1 行にして返す（勤務の記録に出る）。"""
+    global _told  # noqa: PLW0603
+    if reason == _told:
+        return []
+    _told = reason
+    return [{"id": "", "name": "監視の一覧", "status": "down", "detail": reason}] if reason else []
+
+
 def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path: Path | None = None,
               tasks_path: Path | None = None) -> list[dict[str, Any]]:
     """全部を見て、落ちたものにトラブル対応のタスクを積む。変わった行だけ返す。"""
     changed = []
-    rows = _load(path)
+    try:
+        rows = _load(path, strict=True)
+    except WatchesReadError as exc:
+        return _tell(str(exc))
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     for row in rows:
         try:
@@ -141,9 +172,10 @@ def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path
             ok, detail = False, f"見られません: {type(exc).__name__}: {exc}"
         new = "ok" if ok else "down"
         row["checked"], row["detail"] = now, detail
-        if new == row["status"]:
+        row.setdefault("name", row["target"])
+        if new == row.get("status"):
             continue
-        before, row["status"], row["since"] = row["status"], new, now
+        before, row["status"], row["since"] = row.get("status"), new, now
         changed.append(row)
         if new == "down":
             tasks.add(f"トラブル対応: {row['name']} が落ちています", role="ops", by="監視", priority=1, kind="トラブル",
@@ -153,5 +185,9 @@ def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path
             tasks.add(f"復旧の確認: {row['name']} が戻りました", role="ops", by="監視", priority=3, kind="トラブル",
                       note=f"{row['target']} が {detail} に戻りました。原因と再発を防ぐ手を 3 行で残してください。",
                       path=tasks_path)
-    _save(rows, path)
+    try:
+        _save(rows, path)
+    except OSError as exc:
+        return changed + _tell(f"監視の一覧を書けません: {exc}")
+    _tell("")
     return changed

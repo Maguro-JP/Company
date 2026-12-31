@@ -100,6 +100,19 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(monitor.listing(), [])
         self.assertNotIn("error", monitor.add("https://ja.example.test/wiki/日本"))
 
+    def test_unreadable_list_is_not_overwritten(self):
+        """読めない watches.json は、足す・外す・確認のどれでも書き換えず、理由を返す。"""
+        for broken in ('[{"id": "a", "target": "https://example.test/"},]', '{"id": "a"}', '["a"]'):
+            monitor.WATCHES_PATH.write_text(broken, encoding="utf-8")
+            self.assertIn("読めない", monitor.add("https://example.test/b").get("error", ""))
+            self.assertIn("読めない", monitor.remove("a").get("error", ""))
+            told = monitor.check_all(lambda row: (True, "HTTP 200"))
+            self.assertIn("読めない", told[0]["detail"])
+            self.assertEqual(monitor.check_all(lambda row: (True, "HTTP 200")), [])  # 同じ理由を 5 分おきに繰り返さない
+            self.assertEqual(monitor.WATCHES_PATH.read_text(encoding="utf-8"), broken)
+            monitor.WATCHES_PATH.unlink()
+            self.assertEqual(monitor.check_all(), [])  # 読めるようになったら、次に読めないときはまた知らせる
+
     def test_trouble_jumps_rest_and_night(self):
         day = workday.Day()
         now = datetime(2026, 11, 30, 10)
