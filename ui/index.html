@@ -727,6 +727,15 @@
     el.value = '';
     if (String(e.inputType).startsWith('delete')) { e.preventDefault(); toggleProviderFields(); saveSettings(); }  // 空の欄を消しても input は起きない
   }));
+  // 選ばれているモデルは、一覧に無くても残す。替えるのは、オーナーが選び直したときだけ。
+  let listedModels = [];   // 最後に取れた一覧。まだ取れていないときは空
+  const setModels = (models, current) => {
+    listedModels = models;
+    const rows = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`);
+    if (!current) rows.unshift(`<option value="" disabled hidden>${models.length ? 'モデルを選んでください' : 'モデルがまだありません'}</option>`);
+    else if (!models.includes(current)) rows.unshift(`<option value="${esc(current)}">${esc(current)}${models.length ? '（一覧にありません）' : ''}</option>`);
+    $('model').innerHTML = rows.join(''); $('model').value = current;
+  };
   const applySettings = (s) => {
     applyLook(s);
     $('provider').value = s.provider || 'builtin';
@@ -735,7 +744,8 @@
     $('maxTurns').value = s.max_turns ?? 60; $('maxTokens').value = s.max_tokens_per_run ?? 0;
     setSecret('webhookUrl', s.webhook_url); $('notifyOn').value = s.notify_on || 'always';
     $('context').value = String(s.context ?? 8192); $('gpuLayers').value = s.gpu_layers ?? -1;
-    if (s.model) { $('model').innerHTML = `<option>${esc(s.model)}</option>`; $('model').value = s.model; }
+    // 一覧は作り替えない（保存のたびに今の 1 件だけになり、ほかのモデルを選べなくなる）。無いときだけ作る。
+    if ($('model').value !== (s.model || '')) setModels(listedModels, s.model || '');
     toggleProviderFields(); showModelState();
   };
   const showModelState = () => {
@@ -772,7 +782,7 @@
   const saveSettings = () => { edits++; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); };
   settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
   // 前のサービスの鍵を、新しいサービスに送らない。欄を空にして、入れ直す欄だと分かるようにする。
-  const providerChanged = () => { $('apiKey').value = ''; toggleProviderFields(); };
+  const providerChanged = () => { $('apiKey').value = ''; setModels([], ''); toggleProviderFields(); };   // モデルの名前もサービスごとに違う
   $('provider').addEventListener('change', async () => {
     providerChanged();
     const p = $('provider').value;
@@ -800,14 +810,17 @@
   };
   $('engines').addEventListener('click', async (e) => {
     const b = e.target.closest('button[data-engine]'); if (!b) return;
-    if ($('provider').value !== b.dataset.engine) { $('provider').value = b.dataset.engine; providerChanged(); }
+    const same = $('provider').value === b.dataset.engine;
+    if (!same) { $('provider').value = b.dataset.engine; providerChanged(); }
     if (b.dataset.engine === 'aas') $('baseUrl').value = b.dataset.url;
     edits++; await saveNow();
     await refreshModels();
-    if (b.dataset.model) $('model').value = b.dataset.model;
+    if (b.dataset.model && !(same && $('model').value)) setModels(listedModels, b.dataset.model);   // 選んであるモデルは替えない
     saveSettings(); toast(`${b.dataset.engine} を使います。「本当に答えるか確かめる」で確かめられます`);
   });
+  let modelsAsked = 0;
   const refreshModels = async () => {
+    const asked = ++modelsAsked;
     const note = $('modelNote'); note.style.display = 'none'; note.className = 'note';
     if ($('provider').value === 'builtin') loadHardware();
     loadEngines();
@@ -816,13 +829,17 @@
     $('refreshModels').disabled = true;
     try {
       const { models, error, catalog } = await api('/api/models', { method: 'POST', body: q });
+      if (asked !== modelsAsked) return;   // 待つ間にプロバイダを替えた。前の相手の一覧を出さない
       if (catalog) renderCatalog(catalog);
-      const current = s.model;
-      $('model').innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
-      if (models.includes(current)) $('model').value = current; else if (models.length) saveSettings();
-      if (error) { note.textContent = error; note.className = 'note err'; note.style.display = ''; }
-      else if (!models.length) { note.textContent = s.provider === 'builtin' ? '下からモデルを取得してください。' : 'モデルが見つかりません。'; note.style.display = ''; }
-    } finally { $('refreshModels').disabled = false; }
+      const current = $('model').value;
+      setModels(models, current);
+      const say = (text, err) => { note.textContent = text; note.className = err ? 'note err' : 'note'; note.style.display = ''; };
+      const kept = current ? `選んであるモデル（${current}）は、そのまま残しています。` : '';
+      if (error) say(`${error}${kept ? ' ' + kept : ''}`, true);
+      else if (!models.length) say((s.provider === 'builtin' ? '下からモデルを取得してください。' : 'モデルが見つかりません。') + kept);
+      else if (current && !models.includes(current)) say(`選んであるモデル（${current}）は、今の一覧にありません。そのまま残しています。替えるときは、上の一覧から選んでください。`);
+      else if (!current && models.length === 1) { setModels(models, models[0]); saveSettings(); }   // 選ぶ余地が無いときだけ、手数を省く
+    } finally { if (asked === modelsAsked) $('refreshModels').disabled = false; }
   };
   $('refreshModels').addEventListener('click', refreshModels);
   $('checkModel').addEventListener('click', async () => {

@@ -104,3 +104,32 @@ test("プロバイダを替えると、鍵の欄が空になり、一覧を取�
   assert.equal(s.server.api_key, "");
   assert.match(s.$("apiKeyHint").innerHTML, /Anthropic のキーを入れてください/);
 });
+
+test("ui-6: モデルを選んで保存しても一覧が残り、プロバイダを替えると前の一覧が残らない", async () => {
+  const s = await settingsScreen({ saved: { provider: "openai_compatible", model: "b" }, models: ["a", "b", "c"] });
+  await s.choose("model", "c");
+  assert.deepEqual(s.$("model").options, ["a", "b", "c"]);
+  assert.equal(s.server.model, "c");
+  s.listing.models = ["x", "y"];
+  await s.choose("provider", "anthropic");
+  assert.deepEqual(s.$("model").options, ["", "x", "y"]);
+  assert.equal(s.server.model, "", "頼んでいない先頭のモデルに決めない");
+});
+
+test("ui-o1: 一覧が取れないときに別の設定を変えても、保存済みのモデルが残る", async () => {
+  const s = await settingsScreen({ saved: { provider: "openai_compatible", model: "b" }, models: [] });
+  s.listing.error = "接続できません"; await s.refresh();
+  await s.$("uiAnimation").fire("input"); await wait(SAVED);
+  assert.equal(s.server.model, "b");
+  assert.equal(s.$("model").value, "b");
+  assert.match(s.$("modelNote").textContent, /接続できません.*b/);
+});
+
+test("ui-o2: 保存済みのモデルが一覧に無くても、先頭のモデルに替えて保存しない", async () => {
+  const s = await settingsScreen({ saved: { provider: "openai_compatible", model: "mine" }, models: ["a", "b"] });
+  await wait(SAVED);
+  assert.equal(s.posts.length, 0, "開いただけでは保存しない");
+  assert.equal(s.$("model").value, "mine");
+  assert.deepEqual(s.$("model").options, ["mine", "a", "b"]);
+  assert.match(s.$("modelNote").textContent, /一覧にありません/);
+});
