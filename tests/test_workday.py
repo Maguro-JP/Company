@@ -1,5 +1,7 @@
 """人のように働く一日の順番: 出社前は何もせず、朝会、採用された案、案探し、作る仕事、退社。"""
+import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -99,6 +101,71 @@ class CadenceTest(unittest.TestCase):
         # 全体（約 30 分）でも間隔どおりに走り、間隔より多くは走らない
         self.assertEqual(len(syncs), 3)
         self.assertEqual(len(checks), 6)
+
+
+class FakeRun:
+    """runner.Run の代わり。終わり方だけを持つ。"""
+
+    def __init__(self, run_id, target, status="done", text="できました", error=""):
+        self.id, self.target, self.status = run_id, target, status
+        self.events = [{"type": "error", "text": error}] if error else []
+        self._texts = [{"role": target, "text": text}] if text and not error else []
+        self.started_at = run_id
+
+    def final_texts(self):
+        return self._texts
+
+
+class CompanyCase(unittest.TestCase):
+    """仮の帳簿と時計で tick を回す土台。模型と回線には触らず、役職の実行だけを差し替える。"""
+
+    settings = {"provider": "openai_compatible", "model": "m"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = at(9)
+        self.runs, self.started, self.ends = [], [], {}
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(workday.tasks, "TASKS_PATH", self.tmp / "tasks.json").start()
+        mock.patch.object(workday.ideas, "IDEAS_PATH", self.tmp / "ideas.jsonl").start()
+        mock.patch.object(workday.ideas, "generate", lambda *a, **k: []).start()
+        mock.patch.object(workday.runner, "SETTINGS_PATH", self.tmp / "settings.json").start()
+        mock.patch.object(workday.runner.REGISTRY, "all", lambda: list(self.runs)).start()
+        mock.patch.object(workday.runner.REGISTRY, "get", lambda i: next((r for r in self.runs if r.id == i), None)).start()
+        mock.patch.object(workday.runner, "start_role", self.start).start()
+        mock.patch.object(workday.runner, "start_cycle", self.start).start()
+        mock.patch.object(workday.task_links, "sync_all", lambda: []).start()
+        mock.patch.object(workday.monitor, "check_all", lambda: []).start()
+        mock.patch.object(workday.Workday, "_facility", lambda self, now: None).start()
+        workday.runner.save_settings(self.settings)
+        self.w = workday.Workday(clock=lambda: self.now)
+
+    def start(self, target, instruction=None):
+        run = FakeRun(f"r{len(self.runs)}", target, **self.ends.get(target, {}))
+        self.runs.append(run)
+        self.started.append((target, instruction or ""))
+        return run
+
+    def work(self, hours, step=31):
+        end = self.now + timedelta(hours=hours)
+        while self.now < end:
+            self.w.tick()
+            self.now += timedelta(minutes=step)
+
+    def task(self, task_id):
+        return next(r for r in workday.tasks.listing() if r["id"] == task_id)
+
+
+class BrokenLedgerTest(CompanyCase):
+    def test_workday_goes_on_with_a_text_priority_in_the_ledger(self):
+        """優先度が文字の行が帳簿に残っていても、勤務は例外で止まらず、積まれた仕事を片付ける（B-030）。"""
+        a, b = workday.tasks.add("一"), workday.tasks.add("二")
+        path = workday.tasks.TASKS_PATH
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows[1]["priority"] = "1"
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        self.work(4)
+        self.assertEqual([self.task(t["id"])["status"] for t in (a, b)], ["done", "done"])
 
 
 if __name__ == "__main__":

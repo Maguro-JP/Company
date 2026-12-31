@@ -138,19 +138,23 @@ def get_tasks() -> dict[str, Any]:
 
 
 @app.post("/api/tasks")
-def post_task(body: dict[str, Any]) -> dict[str, Any]:
+def post_task(body: dict[str, Any]) -> Any:
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
     from . import tasks  # noqa: PLC0415
-    return tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
-                     priority=body.get("priority", 2), kind=body.get("kind") or "その他",
-                     night=bool(body.get("night")))
+    row = tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
+                    priority=body.get("priority", 2), kind=body.get("kind") or "その他",
+                    night=bool(body.get("night")))
+    return JSONResponse(row, status_code=400) if "error" in row else row
 
 
 @app.post("/api/tasks/{task_id}")
-def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
+def patch_task(task_id: str, body: dict[str, Any]) -> Any:
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
     from . import tasks  # noqa: PLC0415
     if body.get("remove"):
         return tasks.remove(task_id)
-    return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+    row = tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+    return JSONResponse(row, status_code=400) if "error" in row else row
 
 
 @app.get("/api/phone")

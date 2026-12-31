@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -26,13 +27,67 @@ class LedgerReadError(RuntimeError):
     """既存の帳簿を読めないため、書き換えを中止する。"""
 
 
+def _number(value: Any) -> int:
+    """優先度を 1〜3 の数にする。AI のクライアントは数を文字で渡すことがあるので、数に直せる文字は受ける。"""
+    try:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(value)
+        number = int(value)
+        if isinstance(value, float) and value != number:
+            raise ValueError(value)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("優先度は 1（急ぎ）、2、3 のどれかの数で書いてください") from exc
+    return max(1, min(3, number))
+
+
+def _text(value: Any, name: str, limit: int) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"{name}は文字で書いてください")
+    return str(value)[:limit]
+
+
+def _title(value: Any) -> str:
+    title = _text("" if value is None else value, "タスクの題", 10_000).strip()
+    if not title:
+        raise ValueError("タスクの題が空です")
+    return title[:200]
+
+
+def _repair(row: dict[str, Any]) -> dict[str, Any]:
+    """帳簿の 1 行を、読む側が当てにしている型に揃える。
+
+    前の版は update で型を見ずに保存したので、優先度が文字の行などが帳簿に残っている。1 行のために
+    一覧も勤務も止まり、画面から消すこともできなくなるので、読むときに直す（次の保存で帳簿も直る）。"""
+    fixed = dict(row)
+    try:
+        fixed["priority"] = _number(row.get("priority"))
+    except ValueError:
+        fixed["priority"] = 2
+    for key in ("title", "note", "result", "created", "updated", "by"):
+        value = row.get(key)
+        fixed[key] = value if isinstance(value, str) else "" if value is None else str(value)
+    fixed["title"] = fixed["title"] or "（題が読めません）"
+    fixed["kind"] = row["kind"] if isinstance(row.get("kind"), str) and row["kind"] in KINDS else "その他"
+    fixed["role"] = row["role"] if isinstance(row.get("role"), str) and row["role"] else KINDS[fixed["kind"]]
+    if not (isinstance(row.get("status"), str) and row["status"] in STATUSES):
+        # 済んだ仕事かもしれないので、未着手に戻してやり直させない。オーナーが見て決められる「うまくいかず」にする
+        fixed["status"] = "failed"
+        fixed["result"] = fixed["result"] or "帳簿の状態が読めませんでした"
+    if not (row.get("run_id") is None or isinstance(row["run_id"], str)):
+        fixed["run_id"] = None
+    if not (isinstance(row.get("id"), str) and row["id"]):
+        # 読むたびに変わる id では画面から消せないので、中身から決める
+        fixed["id"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+    return fixed
+
+
 def _load(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
     path = path or TASKS_PATH
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(rows, list):
             raise ValueError("タスク一覧ではありません")
-        return rows
+        return [_repair(r) for r in rows if isinstance(r, dict)]   # 辞書でない行はタスクではない
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
@@ -55,13 +110,15 @@ def _now() -> str:
 
 def add(title: str, role: str = "", note: str = "", by: str = "owner", priority: int = 2,
         path: Path | None = None, kind: str = "その他", night: bool = False) -> dict[str, Any]:
-    title = (title or "").strip()
-    if not title:
-        return {"error": "タスクの題が空です"}
-    kind = kind if kind in KINDS else "その他"
-    row = {"id": uuid.uuid4().hex[:8], "title": title[:200], "note": note[:2000], "role": role or KINDS[kind],
+    try:
+        title, note = _title(title), _text("" if note is None else note, "補足", 2000)
+        priority = _number(2 if priority is None else priority)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    kind = kind if isinstance(kind, str) and kind in KINDS else "その他"
+    row = {"id": uuid.uuid4().hex[:8], "title": title, "note": note, "role": role or KINDS[kind],
            "kind": kind, "night": bool(night),
-           "by": by, "priority": max(1, min(3, int(priority))), "status": "todo",
+           "by": by, "priority": priority, "status": "todo",
            "created": _now(), "updated": _now(), "run_id": None, "result": ""}
     with _LOCK:
         try:
@@ -89,6 +146,14 @@ def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, A
     # （部分更新で status を渡さない呼び出しが、必ずエラーになっていた）
     if fields.get("status") is not None and fields["status"] not in STATUSES:
         return {"error": f"状態は {', '.join(STATUSES)} のどれかです"}
+    # 型の違う値を帳簿に入れると、並べ替えで落ちて一覧も勤務も止まる。入れる前にここで直すか断る
+    try:
+        for key, fix in (("title", _title), ("priority", _number), ("note", lambda v: _text(v, "補足", 2000)),
+                         ("role", lambda v: _text(v, "担当", 100))):
+            if fields.get(key) is not None:
+                fields[key] = fix(fields[key])
+    except ValueError as exc:
+        return {"error": str(exc)}
     with _LOCK:
         rows = _load(path)
         row = next((r for r in rows if r["id"] == task_id), None)
