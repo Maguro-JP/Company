@@ -15,6 +15,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -119,8 +120,12 @@ def _is_held(exc: OSError) -> bool:
 
 def _serves_workspace(url: str, workspace: Path) -> bool:
     """その口で、この作業場の Company が答えるか。口の番号は使い回されるので、作業場まで見る。"""
+    from company import net  # noqa: PLC0415  起動を軽くするため、使う所で読む
     try:
-        with urllib.request.urlopen(f"{url}/api/state", timeout=5) as res:
+        # 鍵のファイルに書いてある口が、この PC の中の物でなければ開かない（窓で開く先にもなる）
+        if urllib.parse.urlsplit(url).hostname not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        with net.urlopen(f"{url}/api/state", timeout=5) as res:
             return Path(json.loads(res.read())["workspace"]).resolve() == workspace.resolve()
     except (OSError, ValueError, KeyError, TypeError):
         return False

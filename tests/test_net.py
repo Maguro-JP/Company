@@ -1,0 +1,42 @@
+"""外へつなぐ入口（company/net.py）が、http と https のほかの形の URL を開かないこと。
+
+urlopen は file: も開く。設定や相手の返事から来た URL をそのまま渡すと、手元のファイルを読む口になるので、
+開く前に形を確かめる。断るときは、呼ぶ側が既に受けている URLError で知らせる（新しい例外で実行を落とさない）。
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from company import net  # noqa: E402  上で検索パスを足してから読む
+
+
+class CheckUrlTest(unittest.TestCase):
+    def test_http_and_https_pass(self):
+        for url in ("http://127.0.0.1:8765/api/state", "https://example.com/v1/models", "HTTPS://EXAMPLE.COM/"):
+            self.assertEqual(net.check_url(url), url)
+
+    def test_other_schemes_are_refused_as_url_error(self):
+        for url in ("file:///etc/hostname", "ftp://example.com/x", "data:text/plain,hi", "", "example.com/no-scheme"):
+            with self.assertRaises(urllib.error.URLError, msg=url):
+                net.check_url(url)
+
+    def test_urlopen_does_not_read_a_local_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write("secret")
+        self.addCleanup(Path(f.name).unlink)
+        with self.assertRaises(urllib.error.URLError):
+            net.urlopen(Path(f.name).as_uri(), timeout=1)
+        with self.assertRaises(urllib.error.URLError):
+            net.urlopen(urllib.request.Request(Path(f.name).as_uri()), timeout=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

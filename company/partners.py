@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from .proc import hidden
-from . import paths
+from . import net, paths
 from .config import ROOT
 from .providers import ToolSpec
 
@@ -558,7 +558,7 @@ class McpClient:
         try:
             req = urllib.request.Request(str(self.spec["url"]), data=json.dumps(message).encode("utf-8"),
                                          headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=limit) as resp:
+            with net.urlopen(req, timeout=limit) as resp:   # http と https のほかの形（file: など）は開かない
                 self._session = resp.headers.get("mcp-session-id") or self._session
                 # timeout は 1 回の読み取りごとの上限なので、少しずつ送り続ける相手は合計の時間で切る
                 raw_body = b""
