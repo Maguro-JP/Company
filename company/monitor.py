@@ -36,7 +36,8 @@ def _load(path: Path | None = None, *, strict: bool = False) -> list[dict[str, A
     path = path or WATCHES_PATH
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(rows, list) or not all(isinstance(r, dict) and r.get("id") and r.get("target") for r in rows):
+        if not isinstance(rows, list) or not all(
+                isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("target"), str) for r in rows):
             raise ValueError("監視の一覧ではありません")
         return rows
     except FileNotFoundError:
@@ -159,17 +160,42 @@ def _tell(reason: str) -> list[dict[str, Any]]:
 def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path: Path | None = None,
               tasks_path: Path | None = None) -> list[dict[str, Any]]:
     """全部を見て、落ちたものにトラブル対応のタスクを積む。変わった行だけ返す。"""
-    changed = []
+    # 通信の間はロックを持たない（足す・外すを待たせない）。書く直前に読み直し、確かめた行の状態だけを反映する。
+    # 最初に読んだ一覧で丸ごと上書きすると、確認中に足した監視が消え、外した監視が戻るため
     try:
-        rows = _load(path, strict=True)
+        targets = _load(path, strict=True)
     except WatchesReadError as exc:
         return _tell(str(exc))
+    results: dict[str, tuple[bool, str]] = {}
+    for row in targets:
+        try:
+            results[row["id"]] = probe(row)
+        except Exception as exc:  # noqa: BLE001  1 件の想定外で、ほかの監視と社員の一日を止めない。理由は行に残す
+            results[row["id"]] = False, f"見られません: {type(exc).__name__}: {exc}"
+    with _LOCK:
+        try:
+            rows = _load(path, strict=True)
+        except WatchesReadError as exc:
+            return _tell(str(exc))
+        changed = _apply(rows, results, tasks_path)
+        if results:
+            try:
+                _save(rows, path)
+            except OSError as exc:
+                return changed + _tell(f"監視の一覧を書けません: {exc}")
+    _tell("")
+    return changed
+
+
+def _apply(rows: list[dict[str, Any]], results: dict[str, tuple[bool, str]],
+           tasks_path: Path | None) -> list[dict[str, Any]]:
+    """確かめた結果を行に反映し、変わった行を返す。"""
+    changed = []
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     for row in rows:
-        try:
-            ok, detail = probe(row)
-        except Exception as exc:  # noqa: BLE001  1 件の想定外で、ほかの監視と社員の一日を止めない。理由は行に残す
-            ok, detail = False, f"見られません: {type(exc).__name__}: {exc}"
+        if row["id"] not in results:
+            continue
+        ok, detail = results[row["id"]]
         new = "ok" if ok else "down"
         row["checked"], row["detail"] = now, detail
         row.setdefault("name", row["target"])
@@ -185,9 +211,4 @@ def check_all(probe: Callable[[dict[str, Any]], tuple[bool, str]] = _probe, path
             tasks.add(f"復旧の確認: {row['name']} が戻りました", role="ops", by="監視", priority=3, kind="トラブル",
                       note=f"{row['target']} が {detail} に戻りました。原因と再発を防ぐ手を 3 行で残してください。",
                       path=tasks_path)
-    try:
-        _save(rows, path)
-    except OSError as exc:
-        return changed + _tell(f"監視の一覧を書けません: {exc}")
-    _tell("")
     return changed

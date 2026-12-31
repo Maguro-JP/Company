@@ -113,6 +113,24 @@ class MonitorTest(unittest.TestCase):
             monitor.WATCHES_PATH.unlink()
             self.assertEqual(monitor.check_all(), [])  # 読めるようになったら、次に読めないときはまた知らせる
 
+    def test_add_and_remove_during_check_survive(self):
+        """確認の最中に足した監視は残り、外した監視は戻らず、外した監視のタスクも積まない。"""
+        kept = monitor.add("https://a.example.test/")
+        gone = monitor.add("https://b.example.test/")
+        monitor.check_all(lambda row: (False, "HTTP 503"))
+        before = len(tasks.listing())
+
+        def probe(row):
+            if row["id"] == kept["id"]:
+                monitor.add("https://c.example.test/")
+                monitor.remove(gone["id"])
+            return row["id"] == kept["id"], "HTTP 200"
+
+        monitor.check_all(probe)
+        self.assertEqual([(r["target"], r["status"]) for r in monitor.listing()],
+                         [("https://a.example.test/", "ok"), ("https://c.example.test/", "unknown")])
+        self.assertFalse([t for t in tasks.listing()[before:] if "b.example" in t["title"]])
+
     def test_trouble_jumps_rest_and_night(self):
         day = workday.Day()
         now = datetime(2026, 11, 30, 10)
