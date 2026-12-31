@@ -716,16 +716,30 @@
     document.body.classList.toggle('no-anim', !anim);
     document.body.classList.toggle('no-chara', !chara);
   };
+  // サーバーは保存済みの鍵を返さず、この印を返す（company/runner.py の KEPT）。印のまま送れば、元の鍵が残る。
+  const KEPT = '********';
+  const secretEls = ['apiKey', 'webhookUrl'];
+  // 打っている途中の鍵を印に置き換えると、続きが印の後ろに足されて、壊れた鍵が保存される。カーソルのある間は書き戻さない。
+  const setSecret = (id, value) => { if (document.activeElement !== $(id)) $(id).value = value || ''; };
+  // 印は一つのかたまりとして扱う。途中から書き足したり、1 文字だけ消したりした物が、鍵として保存されるのを避ける。
+  secretEls.forEach((id) => $(id).addEventListener('beforeinput', (e) => {
+    const el = $(id); if (!el.value.includes(KEPT)) return;
+    el.value = '';
+    if (String(e.inputType).startsWith('delete')) { e.preventDefault(); toggleProviderFields(); saveSettings(); }  // 空の欄を消しても input は起きない
+  }));
   const applySettings = (s) => {
     applyLook(s);
     $('provider').value = s.provider || 'builtin';
-    $('baseUrl').value = s.base_url || ''; $('apiKey').value = s.api_key || '';
+    $('baseUrl').value = s.base_url || ''; setSecret('apiKey', s.api_key);
     $('temperature').value = s.temperature ?? 0.2; $('tempVal').textContent = $('temperature').value;
     $('maxTurns').value = s.max_turns ?? 60; $('maxTokens').value = s.max_tokens_per_run ?? 0;
-    $('webhookUrl').value = s.webhook_url || ''; $('notifyOn').value = s.notify_on || 'always';
+    setSecret('webhookUrl', s.webhook_url); $('notifyOn').value = s.notify_on || 'always';
     $('context').value = String(s.context ?? 8192); $('gpuLayers').value = s.gpu_layers ?? -1;
     if (s.model) { $('model').innerHTML = `<option>${esc(s.model)}</option>`; $('model').value = s.model; }
-    toggleProviderFields();
+    toggleProviderFields(); showModelState();
+  };
+  const showModelState = () => {
+    const s = state.settings;
     $('modelPill').textContent = modelLabel(); $('modelPill').classList.toggle('warn', !s.model);
     $('statusModel').textContent = s.model ? modelLabel() : '';
   };
@@ -736,26 +750,35 @@
     if (p === 'aas') { $('baseUrl').placeholder = 'http://127.0.0.1:4174'; $('baseUrlHint').textContent = 'AdaptiveAIStudio の画面の URL（既定 4174）。会社のディレクトリを作業場にして起動しておく'; }
     else { $('baseUrl').placeholder = 'http://localhost:11434/v1'; $('baseUrlHint').textContent = 'OpenAI 互換の /v1 の URL（Ollama、LM Studio、vLLM、llama-server など）'; }
     $('apiKey').placeholder = p === 'gemini' ? 'AIza…' : p === 'anthropic' ? 'sk-ant-…' : 'sk-…';
-    $('apiKeyHint').innerHTML = p === 'gemini'
+    const askKey = $('apiKey').value.includes(KEPT) ? '保存済みです。変えるときだけ、新しいキーを入れてください。'
+      : !$('apiKey').value && !info.key_in_env ? `${esc((info.label || '').split('（')[0])} のキーを入れてください。入れたら、モデルの ↻ で一覧を取れます。` : '';
+    $('apiKeyHint').innerHTML = askKey + (p === 'gemini'
       ? '<a href="https://aistudio.google.com/apikey" target="_blank" style="color:var(--accent)">aistudio.google.com/apikey</a> で発行。環境変数 GEMINI_API_KEY でも可'
-      : info.key_env ? `環境変数 ${esc(info.key_env)} でも可${info.key_in_env ? '（入っています）' : ''}` : '';
+      : info.key_env ? `環境変数 ${esc(info.key_env)} でも可${info.key_in_env ? '（入っています）' : ''}` : '');
     ['catalogField', 'contextField', 'gpuField'].forEach((id) => $(id).style.display = p === 'builtin' ? '' : 'none');
   };
-  let saveTimer;
-  const saveSettings = () => {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      state.settings = await api('/api/settings', { method: 'POST', body: JSON.stringify(readSettings()) });
+  let saveTimer, edits = 0, saving = Promise.resolve();
+  const sendSettings = async () => {
+    const sent = edits;
+    try {
+      const saved = await api('/api/settings', { method: 'POST', body: JSON.stringify(readSettings()) });
+      state.settings = saved; showModelState();
       $('saveState').textContent = '保存しました'; setTimeout(() => $('saveState').textContent = '', 1500);
-      applySettings(state.settings);
-    }, 300);
+      if (sent === edits) applySettings(saved);   // 送ったあとに変えた欄を、古い返事で戻さない。次の保存の返事で揃う
+    } catch (e) { $('saveState').textContent = ''; toast(`設定を保存できませんでした。もう一度変えると保存し直します（${e.message}）`); }
   };
+  // 送る順番と着く順番が入れ替わると、打ちかけの古い値が残る。前の保存が終わってから次を送る。
+  const saveNow = () => { clearTimeout(saveTimer); return saving = saving.then(sendSettings); };
+  const saveSettings = () => { edits++; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); };
   settingsEls.forEach((id) => $(id).addEventListener('input', () => { if (id.startsWith('ui')) applyLook({ui_animation: $('uiAnimation').checked, ui_characters: $('uiCharacters').checked, ui_theme: $('uiTheme').value}); if (id === 'temperature') $('tempVal').textContent = $('temperature').value; saveSettings(); }));
-  $('provider').addEventListener('change', () => {
-    toggleProviderFields();
+  // 前のサービスの鍵を、新しいサービスに送らない。欄を空にして、入れ直す欄だと分かるようにする。
+  const providerChanged = () => { $('apiKey').value = ''; toggleProviderFields(); };
+  $('provider').addEventListener('change', async () => {
+    providerChanged();
     const p = $('provider').value;
     if (p === 'aas' && !$('baseUrl').value.includes('4174')) $('baseUrl').value = 'http://127.0.0.1:4174';
     if (p === 'openai_compatible' && $('baseUrl').value.includes('4174')) $('baseUrl').value = 'http://localhost:11434/v1';
+    edits++; await saveNow();   // 先に保存する。古い鍵が保存されたまま一覧を取りに行くと、前の鍵が新しい相手に届く
     refreshModels();
   });
   const loadHardware = async () => {
@@ -777,8 +800,9 @@
   };
   $('engines').addEventListener('click', async (e) => {
     const b = e.target.closest('button[data-engine]'); if (!b) return;
-    $('provider').value = b.dataset.engine; toggleProviderFields();
+    if ($('provider').value !== b.dataset.engine) { $('provider').value = b.dataset.engine; providerChanged(); }
     if (b.dataset.engine === 'aas') $('baseUrl').value = b.dataset.url;
+    edits++; await saveNow();
     await refreshModels();
     if (b.dataset.model) $('model').value = b.dataset.model;
     saveSettings(); toast(`${b.dataset.engine} を使います。「本当に答えるか確かめる」で確かめられます`);

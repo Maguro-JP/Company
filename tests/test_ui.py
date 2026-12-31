@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -47,3 +49,14 @@ class CharacterTest(unittest.TestCase):
         html = UI.read_text(encoding="utf-8")
         self.assertNotIn("r.name", html)
         self.assertIn("r.role === t.role", html)
+
+
+class SettingsScreenTest(unittest.TestCase):
+    def test_settings_screen_behaviour(self):
+        """設定の画面の動き（打っている途中の鍵、モデルの一覧）を、ui/index.html の本物のコードを node で動かして確かめる。"""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node が無い")
+        done = subprocess.run([node, "--test", str(ROOT / "tests" / "ui_settings_test.cjs")],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
