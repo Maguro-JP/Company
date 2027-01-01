@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import errno
+import json
+import os
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +41,169 @@ class NoConsoleTest(unittest.TestCase):
                 text = (Path(d) / "logs" / "app.log").read_text(encoding="utf-8")
         self.assertIn("起動に失敗", text)
         self.assertIn("試しの失敗", text)
+
+
+class WorkspaceLockTest(unittest.TestCase):
+    """二重の起動の判定を、処理を立てずに見る。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.lock = app.WorkspaceLock(self.work / "logs" / "app.lock")
+        self.addCleanup(self.lock.release)
+
+    def _other(self) -> app.WorkspaceLock:
+        other = app.WorkspaceLock(self.lock.path)
+        self.addCleanup(other.release)
+        return other
+
+    def test_only_one_holder_and_url_is_readable(self):
+        """鍵は 1 つだけが取れ、持っている間も口の URL を読める。外れたら、前の URL を残さずに取り直せる。"""
+        self.assertTrue(self.lock.acquire())
+        self.lock.publish("http://127.0.0.1:1234")
+        other = self._other()
+        self.assertFalse(other.acquire())
+        self.assertEqual(other.url(), "http://127.0.0.1:1234")
+        self.lock.release()
+        self.assertTrue(other.acquire())
+        self.assertEqual(other.url(), "")
+
+    def test_takes_over_when_the_first_dies_while_starting(self):
+        """1 つ目が口を書く前に落ちたら、待っていた 2 つ目が会社を動かす。"""
+        self.assertTrue(self.lock.acquire())
+        with mock.patch.object(app.time, "sleep", side_effect=lambda _: self.lock.release()):
+            self.assertIsNone(app._claim_workspace(self._other(), self.work))
+
+    def test_hung_first_is_reported_not_doubled(self):
+        """1 つ目が応答しないままなら、2 つ目を動かさずに理由を出す。"""
+        self.assertTrue(self.lock.acquire())
+        with self.assertRaisesRegex(RuntimeError, "応答しません"):
+            app._claim_workspace(self._other(), self.work, timeout=0)
+
+    def test_held_and_broken_lock_are_told_apart(self):
+        """Windows の「使用中」（EACCES）は二重の起動。鍵を使えない置き場（ENOLCK）は、起動を止めない。"""
+        with mock.patch.object(app, "_lock_byte", side_effect=OSError(errno.EACCES, "使用中")):
+            self.assertFalse(self.lock.acquire())
+        with mock.patch.object(app, "_lock_byte", side_effect=OSError(errno.ENOLCK, "使えない")), \
+             mock.patch.object(sys, "stderr"):
+            self.assertIsNone(app._claim_workspace(self.lock, self.work))
+
+    def test_second_start_shows_the_running_screen(self):
+        """2 つ目は、動いている口をアプリのウィンドウで開く。pywebview が無いときと --browser のときはブラウザで開く。"""
+        url = "http://127.0.0.1:1234"
+        for argv, window, browser in (([], True, False), ([], False, True), (["--browser"], True, True)):
+            with self.subTest(argv=argv, window=window), \
+                 mock.patch.dict("os.environ", {"COMPANY_HOME": str(self.work)}), \
+                 mock.patch.object(app, "_LOCK", None), mock.patch("builtins.print"), \
+                 mock.patch.object(app, "_claim_workspace", return_value=url), \
+                 mock.patch.object(app, "_prepare_workspace") as prepare, \
+                 mock.patch.object(app, "_open_window", return_value=window) as opened, \
+                 mock.patch.object(app.webbrowser, "open") as browsed:
+                self.assertEqual(app.main(argv), 0)
+                prepare.assert_not_called()
+                self.assertEqual(opened.called, not argv)
+                self.assertEqual(browsed.called, browser)
+                (browsed if browser else opened).assert_called_with(url)
+
+
+@unittest.skipUnless(shutil.which("git"), "git が無い")
+class WorkspaceGitNameTest(unittest.TestCase):
+    """git の名前を設定していない PC でも、作業場で社員がコミットできる。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name) / "ws"
+        self.config = Path(tmp.name) / "gitconfig"
+        self.config.write_text("", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(COMPANY_HOME=str(self.work), GIT_CONFIG_GLOBAL=str(self.config), GIT_CONFIG_NOSYSTEM="1")
+        patch = mock.patch.dict("os.environ", env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _git(self, *args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=self.work, capture_output=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def _commit(self) -> str:
+        self._git("commit", "-q", "--allow-empty", "-m", "社員のコミット")
+        return self._git("log", "-1", "--format=%an <%ae>")
+
+    def test_new_and_existing_workspace_can_commit(self):
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Company <company@localhost>")
+        self._git("config", "--local", "--unset", "user.name")   # 前の版が作った作業場の形
+        self._git("config", "--local", "--unset", "user.email")
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Company <company@localhost>")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "")   # 利用者の全体の設定は書き換えない
+
+    def test_owner_name_is_kept(self):
+        self.config.write_text("[user]\n\tname = Owner\n\temail = owner@example.invalid\n", encoding="utf-8")
+        app._prepare_workspace()
+        self.assertEqual(self._commit(), "Owner <owner@example.invalid>")
+
+
+class SecondStartTest(unittest.TestCase):
+    """アイコンを 2 回押しても、会社が 2 つ動かない（同じ作業場では 1 つだけ）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name) / "ws"
+        self.registry = Path(tmp.name) / "services.json"
+        self.env = {**os.environ, "COMPANY_HOME": str(self.work), "MAGURO_SERVICES": str(self.registry),
+                    "HOME": tmp.name, "USERPROFILE": tmp.name, "PYTHONIOENCODING": "utf-8"}
+
+    def _start(self) -> tuple[subprocess.Popen, str]:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        out = (self.work.parent / f"out-{port}.txt").open("wb")
+        self.addCleanup(out.close)
+        proc = subprocess.Popen([sys.executable, "-u", app.__file__, "--no-open", "--port", str(port)],
+                                env=self.env, stdout=out, stderr=subprocess.STDOUT)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc, f"http://127.0.0.1:{port}"
+
+    def _registered(self) -> str:
+        try:
+            return json.loads(self.registry.read_text(encoding="utf-8"))["company"]["http"]["base_url"]
+        except (OSError, KeyError, ValueError):
+            return ""
+
+    def _wait_registered(self, proc: subprocess.Popen, url: str) -> None:
+        deadline = time.time() + 90
+        while time.time() < deadline and proc.poll() is None and self._registered() != url:
+            time.sleep(0.2)
+        self.assertEqual(self._registered(), url, "起動しない")
+
+    def test_second_start_leaves_the_first_alone_and_a_crash_does_not_block(self):
+        """2 つ目は、作業中のタスクも登録簿も変えずに終わる。1 つ目が落ちたあと（鍵のファイルは残る）は起動できる。"""
+        first, url = self._start()
+        self._wait_registered(first, url)
+        book = self.work / "data" / "tasks.json"
+        book.write_text(json.dumps([{"id": "t1", "title": "作業中", "role": "builder", "status": "doing",
+                                     "run_id": "liverun1", "priority": 2, "created": "2026-01-01T00:00:00"}]), encoding="utf-8")
+
+        second, _ = self._start()
+        try:
+            self.assertEqual(second.wait(timeout=60), 0)
+        except subprocess.TimeoutExpired:
+            self.fail(f"2 つ目が動き続けた。登録簿の口={self._registered()}（1 つ目は {url}）、"
+                      f"タスク={json.loads(book.read_text(encoding='utf-8'))[0]['status']}")
+        self.assertEqual(json.loads(book.read_text(encoding="utf-8"))[0]["status"], "doing")
+        self.assertEqual(self._registered(), url)
+        urllib.request.urlopen(f"{url}/api/state", timeout=10).close()   # 1 つ目は動いたまま
+
+        first.kill()
+        first.wait()
+        third, url3 = self._start()
+        self._wait_registered(third, url3)
 
 
 if __name__ == "__main__":

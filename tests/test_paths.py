@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -93,6 +95,63 @@ class MigrateTest(unittest.TestCase):
         self.assertTrue((self.ws / "data" / "decisions" / "2026-11-01-build.md").exists())
         self.assertTrue((self.ws / "product" / "mine.py").exists())
         self.assertTrue((self.ws / "migrate.log").exists())
+
+
+@unittest.skipUnless(shutil.which("git"), "git が無い")
+class WorkspaceIgnoreTest(unittest.TestCase):
+    """社員は git add -A でコミットする。鍵を持つファイルが、作業場の履歴に入らないこと。"""
+
+    KEYS = [f"data/{n}" for n in paths.KEY_FILES] + ["data/partners.json", "data/task_links.tmp", ".env", "product/.env"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.app = fake_install(Path(tmp.name) / "pf")
+        self.ws = Path(tmp.name) / "pd" / "Company"
+
+    def _git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.ws, check=True, capture_output=True).stdout.decode("utf-8")
+
+    def _put_keys(self) -> None:
+        for name in self.KEYS:
+            (self.ws / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.ws / name).write_text("secret", encoding="utf-8")
+
+    def _tracked_keys(self) -> list[str]:
+        return sorted(set(self._git("ls-files").split("\n")) & set(self.KEYS))
+
+    def test_keys_stay_out_of_a_new_workspace(self):
+        migrate.ensure_workspace(self.app, self.ws)
+        self._put_keys()
+        self._git("init", "-q")
+        self._git("add", "-A")
+        self.assertEqual(self._tracked_keys(), [])
+        self.assertIn("product/a.py", self._git("ls-files"))
+
+    def test_existing_workspace_gets_missing_lines_and_keys_are_untracked(self):
+        """前の版の作業場。オーナーの行は残し、足りない行だけを 1 回足す。追跡されていた鍵は外し、ファイルは残す。"""
+        self.ws.mkdir(parents=True)
+        mine = "data/settings.json\r\n# 自分のメモ\r\nmine/".encode("cp932")   # 最後に改行の無い、UTF-8 でない形
+        (self.ws / ".gitignore").write_bytes(mine)
+        self._put_keys()
+        self._git("init", "-q")
+        self._git("add", "-f", "-A")
+        self.assertNotEqual(self._tracked_keys(), [])
+        migrate.ensure_workspace(self.app, self.ws)
+        self._git("add", "-A")
+        self.assertEqual(self._tracked_keys(), [])
+        self.assertTrue(all((self.ws / k).exists() for k in self.KEYS))
+        once = (self.ws / ".gitignore").read_bytes()
+        self.assertTrue(once.startswith(mine))
+        self.assertEqual(once.split().count(b"data/settings.json"), 1)
+        migrate.ensure_workspace(self.app, self.ws)
+        self.assertEqual((self.ws / ".gitignore").read_bytes(), once)
+
+    def test_covers_the_repository_ignore(self):
+        """開発のリポジトリで git に入れないと決めた data/ と logs/ は、作業場でも入れない（片方だけに足すのを防ぐ）。"""
+        repo = (Path(__file__).resolve().parents[1] / ".gitignore").read_text(encoding="utf-8").split()
+        want = {line for line in repo if line.startswith(("data/", "logs/", ".env"))}
+        self.assertEqual(want - set(paths.WORKSPACE_IGNORE), set())
 
 
 class UpdaterTest(unittest.TestCase):

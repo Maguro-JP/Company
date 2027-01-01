@@ -138,19 +138,25 @@ def get_tasks() -> dict[str, Any]:
 
 
 @app.post("/api/tasks")
-def post_task(body: dict[str, Any]) -> dict[str, Any]:
+def post_task(body: dict[str, Any]) -> Any:
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
     from . import tasks  # noqa: PLC0415
-    return tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
-                     priority=body.get("priority", 2), kind=body.get("kind") or "その他",
-                     night=bool(body.get("night")))
+    if error := tasks.role_error(body.get("role")):
+        return JSONResponse({"error": error}, status_code=400)
+    row = tasks.add(body.get("title", ""), body.get("role") or "", body.get("note", ""),
+                    priority=body.get("priority", 2), kind=body.get("kind") or "その他",
+                    night=bool(body.get("night")))
+    return JSONResponse(row, status_code=400) if "error" in row else row
 
 
 @app.post("/api/tasks/{task_id}")
-def patch_task(task_id: str, body: dict[str, Any]) -> dict[str, Any]:
+def patch_task(task_id: str, body: dict[str, Any]) -> Any:
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
     from . import tasks  # noqa: PLC0415
     if body.get("remove"):
         return tasks.remove(task_id)
-    return tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+    row = tasks.update(task_id, **{k: body.get(k) for k in ("title", "role", "note", "priority", "status")})
+    return JSONResponse(row, status_code=400) if "error" in row else row
 
 
 @app.get("/api/phone")
@@ -293,8 +299,8 @@ def models(provider: str, base_url: str = "", api_key: str = "", context: int = 
         return {"models": [m["id"] for m in catalog if m["downloaded"]], "catalog": catalog}
     try:
         # モデル名は一覧取得に不要なのでダミーを入れる
-        if not api_key or api_key == runner.KEPT:   # 画面は保存した鍵を持っていない。保存した物で確かめる
-            api_key = str(runner.load_settings().get("api_key") or "")
+        if not api_key or api_key == runner.KEPT:   # 画面は保存した鍵を持っていない。そのサービス用に保存した鍵で確かめる
+            api_key = runner.saved_key_for(provider)
         p = make_provider({"provider": provider, "base_url": base_url, "api_key": api_key, "model": "-"})
         return {"models": p.list_models()}
     except ProviderError as exc:
@@ -315,9 +321,10 @@ class CheckRequest(BaseModel):
 def check(req: CheckRequest) -> dict[str, Any]:
     """選んだ AI に 1 問送って、本当に答えるかを見る。設定の正しさはこれでしか分からない。"""
     asked = req.model_dump(exclude_none=True)
-    if asked.get("api_key") in ("", runner.KEPT):   # 画面は保存した鍵を持っていない。保存した物で確かめる
-        asked.pop("api_key", None)
-    settings = {**runner.load_settings(), **asked}
+    saved = runner.load_settings()
+    if asked.get("api_key") in ("", runner.KEPT):   # 画面は保存した鍵を持っていない。そのサービス用に保存した鍵で確かめる
+        asked["api_key"] = runner.saved_key_for(req.provider, saved)
+    settings = {**saved, **asked}
     if req.role:
         settings = runner.settings_for_role(settings, req.role)
     try:

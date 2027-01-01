@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from company import engines, hardware
 
@@ -73,6 +74,29 @@ class HardwareTest(unittest.TestCase):
         self.assertIn("qwen2.5-coder-14b", ids)
         rec = local_llm.recommended(4096)
         self.assertTrue(rec is None or rec in ids)
+
+    def _recommended_on(self, total_gb: float, free_gb: float) -> str | None:
+        from company import local_llm
+        mem = {"total": int(total_gb * hardware.GB), "free": int(free_gb * hardware.GB)}
+        with mock.patch.object(hardware, "memory", return_value=mem), mock.patch.object(hardware, "gpus", return_value=[]), \
+                mock.patch.object(hardware, "engine_backend", return_value="cpu"):
+            return local_llm.recommended(8192)
+
+    def test_recommended_does_not_pick_a_model_larger_than_the_memory(self):
+        """メモリを超える模型は「重みをディスクから読めば動く」だけで、勧める物ではない。
+        勧めに従うと 20GB を取ったうえで朝会が 1 回も通らず、最初の起動で自動で取る物にもなる。"""
+        self.assertEqual(self._recommended_on(16, 10), "qwen2.5-coder-7b")
+        self.assertEqual(self._recommended_on(8, 5), "qwen2.5-coder-3b")     # 3B は 8192 の文脈で約 4.2GB 要る
+        self.assertEqual(self._recommended_on(8, 4), "qwen2.5-coder-1.5b")   # 空きが 4GB なら、もう一段小さい物
+        self.assertEqual(self._recommended_on(64, 48), "qwen2.5-coder-32b")
+
+    def test_recommended_is_none_when_the_memory_cannot_be_read(self):
+        """メモリの量が取れない機械で、確かめずに一番大きい物を勧めない。"""
+        self.assertIsNone(self._recommended_on(0, 0))
+
+    def test_recommended_on_a_tiny_machine_is_the_smallest_model(self):
+        """どれもメモリに収まらない機械では、一番小さい物を勧める（一番大きい物を勧めない）。"""
+        self.assertEqual(self._recommended_on(0.5, 0.2), "qwen2.5-0.5b")
 
 
 class EnginesTest(unittest.TestCase):

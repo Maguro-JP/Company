@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -121,6 +122,18 @@ def http_error(url: str, status: int, body: str) -> ProviderError:
     return ProviderError(f"{head} ({url} -> HTTP {status}: {body[:300]})".strip(), kind)
 
 
+def read_reply(url: str, raw: bytes) -> dict:
+    """返事の本文を読む。混雑の案内やログインの画面（HTML）が HTTP 200 で返ることがあり、生の JSONDecodeError では次の一手が分からない。"""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:  # JSONDecodeError と UnicodeDecodeError
+        head = raw[:200].decode("utf-8", errors="replace")
+        raise ProviderError(f"{url} の返事が JSON ではありません。相手が混んでいるか、URL が違います。（{head}）", "unavailable") from exc
+    if not isinstance(data, dict):
+        raise ProviderError(f"{url} の返事の形が違います。URL を確かめてください。（{str(data)[:200]}）")
+    return data
+
+
 def check_connect(url: str, timeout: float) -> None:
     """TCP で繋がるかだけを短く見る。urllib の timeout は生成の待ち時間と同じ値になるので、
     止まっている相手に対して 10 分待つことになる（AdaptiveAIStudio で実際に起きた）。繋ぐ時間と答えを待つ時間は分ける。"""
@@ -164,13 +177,15 @@ class OpenAICompatibleProvider:
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return read_reply(url, resp.read())
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             raise http_error(url, exc.code, body) from exc
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise ProviderError(f"{url} に接続できません: {explain_network_error(reason)}", "unavailable") from exc
+        except http.client.HTTPException as exc:  # 本文の途中で切れた（IncompleteRead）など。OSError ではない
+            raise ProviderError(f"{url} の返事が途中で切れました。（{type(exc).__name__}）", "unavailable") from exc
 
     def list_models(self) -> list[str]:
         data = self._request("/models", timeout=self.list_timeout)
@@ -204,6 +219,14 @@ class OpenAICompatibleProvider:
                 for t in tools
             ]
         data = self._request("/chat/completions", payload)
+        if not data.get("choices") and data.get("error"):
+            # HTTP 200 のまま、本文で失敗を伝える相手がある。空の答えとして受けると、失敗の理由が消える
+            err = data["error"]
+            code = err.get("code") if isinstance(err, dict) else None
+            detail = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+            if isinstance(code, int) and code >= 400:
+                raise http_error(f"{self.base_url}/chat/completions", code, detail)
+            raise ProviderError(f"相手が失敗を返しました: {detail[:300]}")
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         calls: list[ToolCall] = []

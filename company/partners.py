@@ -17,22 +17,30 @@ partners.json にだけ置く。
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .proc import hidden
-from . import paths
+from . import net, paths
 from .config import ROOT
 from .providers import ToolSpec
 
 PROBE_TIMEOUT = 2.0
 CALL_TIMEOUT = 120.0
+# 初期化と道具の一覧を待つ上限。推測の値（相手の起動は数秒だが、ウイルス対策が見る初回は遅い）
+LIST_TIMEOUT = 30.0
+# 黙った相手を、次に起こすまで空ける時間。推測の値。見るたびに LIST_TIMEOUT 待つのを避ける
+SILENT_TTL = 60.0
 MCP_PROTOCOL = "2025-06-18"
 
 PARTNERS_FILE = ROOT / "data" / "partners.json"
@@ -227,29 +235,53 @@ def registry_path(env: dict[str, str] | None = None) -> Path:
     return Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "maguro" / "services.json"
 
 
-def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    path = path or registry_path()
-    if not path.exists():
-        return {}
+REGISTRY_RETRY = 0.2   # 読めなかった登録簿を読み直すまでの間。推測の値（ほかのツールが書き終えるのを待つ）
+
+
+def _read_registry_raw(path: Path) -> dict[str, Any]:
+    """登録簿の中身をそのまま返す。無いか空なら {}。読めなければ OSError か ValueError を上げる
+    （「だれも居ない」と「読めない」を同じにすると、書くときにほかのツールの項目を消す）。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
-    except (OSError, json.JSONDecodeError):
+        text = path.read_text(encoding="utf-8-sig")  # BOM を付けて書くツールやエディタがある
+    except FileNotFoundError:
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+    data = json.loads(text or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("先頭がオブジェクトではありません")
+    return data
+
+
+def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    try:
+        data = _read_registry_raw(path or registry_path())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
 
 
 def register_self(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
-    """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。"""
-    import time  # noqa: PLC0415
+    """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。
+    登録簿が読めないときは書かずに理由を返す。上書きすると、ほかのツールの登録が全部消える。"""
     path = path or registry_path()
-    current = read_registry(path)
-    current[entry["id"]] = {**current.get(entry["id"], {}), **entry, "pid": os.getpid(), "updated_at": int(time.time())}
+    for left in (2, 1, 0):
+        try:
+            current = _read_registry_raw(path)
+            break
+        except (OSError, ValueError) as exc:
+            if not left:
+                return {"error": f"登録簿が読めないので、書き換えていません（{path}）: {exc}。"
+                                 "ファイルを直すか消してから、起動し直してください"}
+            time.sleep(REGISTRY_RETRY)
+    before = current.get(entry["id"])
+    current[entry["id"]] = {**(before if isinstance(before, dict) else {}), **entry,
+                            "pid": os.getpid(), "updated_at": int(time.time())}
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # 同時に起動したツールと、一時ファイルを取り合わない
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(current, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
+        tmp.unlink(missing_ok=True)
         return {"error": f"登録簿に書けません（{path}）: {exc}"}
     return {"path": str(path), "entries": len(current)}
 
@@ -261,6 +293,16 @@ def company_entry(base_url: str) -> dict[str, Any]:
             "http": {"base_url": base_url, "probe": "/api/state"}, "mcp": {"url": f"{base_url}/mcp"}}
 
 
+def _well_formed(entry: dict[str, Any]) -> dict[str, Any]:
+    """口（http、mcp、files）の形が違えば、その口だけ外し、何が違ったかを shape_error に残す。
+    外してから重ねるので、既定の正しい口は消えない。"""
+    bad = [k for k in ("http", "mcp", "files") if entry.get(k) is not None and not isinstance(entry[k], dict)]
+    if not bad:
+        return entry
+    return {**{k: v for k, v in entry.items() if k not in bad},
+            "shape_error": f"設定の {'、'.join(bad)} の形が違います（オブジェクトで書きます）"}
+
+
 def load(path: Path | None = None, registry: Path | None = None) -> list[dict[str, Any]]:
     """既定に、登録簿（他のツールが自分で書いた口）と partners.json を重ねる。同じ id は後が勝つ。
     置き場は呼ばれたときに見る（テストで差し替えるため。既定引数に書くと import の時に固定される）。"""
@@ -269,15 +311,15 @@ def load(path: Path | None = None, registry: Path | None = None) -> list[dict[st
     for pid, entry in read_registry(registry).items():
         if pid == "company":
             continue  # 自分は相手ではない
-        out[pid] = {**out.get(pid, {}), **entry, "id": pid, "registered": True}
+        out[pid] = {**out.get(pid, {}), **_well_formed(entry), "id": pid, "registered": True}
     if path.exists():
         try:
-            extra = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            extra = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):  # ValueError は、JSON でないときと UTF-8 でないときの両方
             extra = []
         for p in extra if isinstance(extra, list) else []:
-            if isinstance(p, dict) and p.get("id"):
-                out[p["id"]] = {**out.get(p["id"], {}), **p}
+            if isinstance(p, dict) and p.get("id") and isinstance(p["id"], str):
+                out[p["id"]] = {**out.get(p["id"], {}), **_well_formed(p)}
     return list(out.values())
 
 
@@ -298,7 +340,8 @@ def get(partner_id: str) -> dict[str, Any] | None:
 def _http_get(url: str, timeout: float = PROBE_TIMEOUT) -> tuple[int, str]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, resp.read().decode("utf-8", errors="replace")
+        # 全部は読まない。送り続けて終わらない口だと、生きているかを見るだけで戻らなくなる
+        return resp.status, resp.read1(65536).decode("utf-8", errors="replace")
 
 
 def probe(partner: dict[str, Any]) -> dict[str, Any]:
@@ -310,11 +353,11 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
     if out["planned"]:
         out["detail"] = "まだ無い（予定）"
         return out
-    http = partner.get("http")
+    web = partner.get("http")
     files = partner.get("files")
     mcp = partner.get("mcp")
-    if http and http.get("base_url"):
-        url = http["base_url"].rstrip("/") + (http.get("probe") or "/")
+    if web and web.get("base_url"):
+        url = str(web["base_url"]).rstrip("/") + str(web.get("probe") or "/")
         try:
             status, _ = _http_get(url)
             out["alive"] = status < 500
@@ -324,18 +367,24 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["detail"] = f"HTTP {exc.code} {url}"
         except (urllib.error.URLError, OSError) as exc:
             out["detail"] = f"つながりません（{url}）: {getattr(exc, 'reason', exc)}。起動しているか確かめてください"
+        except (http.client.HTTPException, ValueError) as exc:
+            out["detail"] = f"返事が読めません（{url}）: {type(exc).__name__}: {exc}"
     if files and files.get("dir"):
-        d = Path(files["dir"])
-        if d.is_dir():
-            n = len(list(d.glob(files.get("glob") or "*")))
-            out["alive"] = True
-            out["detail"] = (out["detail"] + " / " if out["detail"] else "") + f"{d}（{n} 件）"
-            out["files"] = n
-        else:
-            out["detail"] = (out["detail"] + " / " if out["detail"] else "") + f"ディレクトリがありません: {d}"
+        sep = out["detail"] + " / " if out["detail"] else ""
+        try:
+            d = Path(files["dir"])
+            if d.is_dir():
+                n = len(list(d.glob(files.get("glob") or "*")))
+                out["alive"] = True
+                out["detail"] = f"{sep}{d}（{n} 件）"
+                out["files"] = n
+            else:
+                out["detail"] = f"{sep}ディレクトリがありません: {d}"
+        except (OSError, ValueError, TypeError, NotImplementedError) as exc:  # 後ろの 3 つは dir や glob の書き方の誤り
+            out["detail"] = f"{sep}置き場を読めません（{files['dir']}）: {exc}"
     if mcp and (mcp.get("url") or (mcp.get("command") and mcp.get("cwd"))):
         try:
-            tools = list_tools(partner)
+            tools = _list_tools_unless_silent(partner)
             out["tools"] = len(tools)
             out["tool_names"] = [t["name"] for t in tools]
             out["alive"] = True
@@ -347,6 +396,8 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
             out["mcp_error"] = str(exc)
     elif mcp and mcp.get("command") and not mcp.get("cwd"):
         out["mcp_error"] = "入っている場所が見つかりません（Setup.exe で入れた物、C:\\NetVision、Program Files を探しました）"
+    if partner.get("shape_error"):
+        out["detail"] = " / ".join(x for x in (out["detail"], str(partner["shape_error"])) if x)
     return out
 
 
@@ -354,6 +405,26 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
 
 class PartnerError(Exception):
     pass
+
+
+class PartnerTimeout(PartnerError):
+    """相手が上限の時間まで黙っていた。"""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """起こした処理を、その子ごと止める。.bat やシェルで包んだ相手は、包みだけ止めても中身が
+    パイプを握ったまま残り、読み取りが終わらない。"""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, **hidden())
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # 下の kill で、少なくとも起こした処理は止める
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # start_new_session で起こしているので、組の番号は pid と同じ
+        except OSError:
+            pass  # もう終わっている
+    proc.kill()
 
 
 class McpClient:
@@ -367,6 +438,8 @@ class McpClient:
         self._id = 0
         self._proc: subprocess.Popen | None = None
         self._session = ""
+        self._readers: list[threading.Thread] = []
+        self._err = ""
 
     def __enter__(self) -> "McpClient":
         if not self.spec.get("url"):
@@ -377,60 +450,135 @@ class McpClient:
                 self._proc = subprocess.Popen(
                     cmd if isinstance(cmd, list) else str(cmd), shell=not isinstance(cmd, list),
                     cwd=self.spec.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                    start_new_session=sys.platform != "win32",
                     env={**os.environ, "PYTHONUTF8": "1", **(self.spec.get("env") or {})}, **hidden())
-            except OSError as exc:
+            except (OSError, ValueError, TypeError) as exc:  # 後ろの 2 つは、command や env の形が違うとき
                 raise PartnerError(f"MCP を起こせません（{cmd}）: {exc}") from exc
-        init = self._request("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
-                                            "clientInfo": {"name": "company", "version": "0.2"}})
-        self._notify("notifications/initialized")
-        self.server_info = init.get("serverInfo", {})
+            # 標準エラーは読み捨てずに末尾だけ持つ。読まないと、よく書く相手がパイプの詰まりで止まる
+            self._readers = [threading.Thread(target=self._drain_err, args=(self._proc.stderr,), daemon=True)]
+            self._readers[0].start()
+        try:
+            init = self._request("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
+                                                "clientInfo": {"name": "company", "version": "0.2"}})
+            self._notify("notifications/initialized")
+        except BaseException:
+            self._stop(force=True)  # with に入る前に落ちると __exit__ は呼ばれず、起こした処理が残る
+            raise
+        self.server_info = init.get("serverInfo") or {}
         return self
 
-    def __exit__(self, *exc: Any) -> None:
-        if self._proc:
+    def __exit__(self, exc_type: Any, *exc: Any) -> None:
+        self._stop(force=exc_type is not None and issubclass(exc_type, PartnerTimeout))
+
+    def _stop(self, force: bool = False) -> None:
+        """起こした処理を終わらせる。force は、黙った相手に終わりを待たずに止めるとき。"""
+        proc = self._proc
+        if not proc:
+            return
+        if not force:
             try:
-                self._proc.stdin.close()  # type: ignore[union-attr]
-                self._proc.wait(timeout=5)
+                proc.stdin.close()  # type: ignore[union-attr]
+                proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
-                self._proc.kill()
-                self._proc.wait(timeout=5)
-            for pipe in (self._proc.stdout, self._proc.stderr):
+                force = True
+        if force:
+            _kill_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass  # OS が止めきれない処理を待ち続けない
+        for t in self._readers:
+            t.join(timeout=1)
+        if any(t.is_alive() for t in self._readers):
+            return  # まだ読み書きしているパイプを閉じると、閉じる側が待たされて戻らない
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
                 if pipe:
                     pipe.close()
+            except OSError:
+                pass  # 書き残しを流す先がもう無い
+
+    def _drain_err(self, pipe: Any) -> None:
+        for chunk in iter(lambda: pipe.readline(4096), ""):
+            self._err = (self._err + chunk)[-800:]
+
+    def _within(self, fn: Any, seconds: float, what: str) -> Any:
+        """パイプの読み書きを別スレッドで行い、seconds 秒で見切る。Windows のパイプは select で待てない。"""
+        box: list[Any] = []
+
+        def work() -> None:
+            try:
+                box.append((True, fn()))
+            except Exception as exc:  # noqa: BLE001  呼んだ側のスレッドで上げ直す
+                box.append((False, exc))
+        t = threading.Thread(target=work, daemon=True)
+        self._readers.append(t)
+        t.start()
+        t.join(timeout=max(0.0, seconds))
+        if not box:
+            raise PartnerTimeout(f"MCP が {what} に答えません（時間切れ）")
+        self._readers.remove(t)
+        ok, value = box[0]
+        if not ok:
+            raise value
+        return value
 
     def _send(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        method = message["method"]
+        limit = CALL_TIMEOUT if method == "tools/call" else LIST_TIMEOUT
+        deadline = time.monotonic() + limit
         if self._proc:
-            assert self._proc.stdin and self._proc.stdout
+            stdin, stdout = self._proc.stdin, self._proc.stdout
+            assert stdin and stdout
+
+            def write() -> None:
+                stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                stdin.flush()
             try:
-                self._proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-                self._proc.stdin.flush()
+                self._within(write, limit, method)
             except (OSError, ValueError) as exc:
                 raise PartnerError(f"MCP に書けません: {exc}") from exc
             if "id" not in message:
                 return None
-            line = self._proc.stdout.readline()
+            line = self._within(stdout.readline, deadline - time.monotonic(), method)
             if not line:
-                err = (self._proc.stderr.read() if self._proc.stderr else "")[-800:]
-                raise PartnerError(f"MCP が答えずに終わりました: {err.strip() or '（標準エラーは空）'}")
+                self._readers[0].join(timeout=1)  # 終わりぎわの標準エラーを読み切らせる
+                raise PartnerError(f"MCP が答えずに終わりました: {self._err.strip() or '（標準エラーは空）'}")
             try:
                 return json.loads(line)
             except json.JSONDecodeError as exc:
                 raise PartnerError(f"MCP の返事が JSON ではありません: {line[:200]}") from exc
+        if not isinstance(self.spec.get("headers") or {}, dict):
+            raise PartnerError("MCP の headers の形が違います（オブジェクトで書きます）")
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    **(self.spec.get("headers") or {})}
         if self._session:
             headers["mcp-session-id"] = self._session
-        req = urllib.request.Request(self.spec["url"], data=json.dumps(message).encode("utf-8"),
-                                     headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=CALL_TIMEOUT) as resp:
+            req = urllib.request.Request(str(self.spec["url"]), data=json.dumps(message).encode("utf-8"),
+                                         headers=headers, method="POST")
+            with net.urlopen(req, timeout=limit) as resp:   # http と https のほかの形（file: など）は開かない
                 self._session = resp.headers.get("mcp-session-id") or self._session
-                body = resp.read().decode("utf-8", errors="replace")
+                # timeout は 1 回の読み取りごとの上限なので、少しずつ送り続ける相手は合計の時間で切る
+                raw_body = b""
+                while chunk := resp.read1(65536):
+                    raw_body += chunk
+                    if time.monotonic() > deadline:
+                        raise PartnerTimeout(f"MCP が {method} の返事を送り終えません（時間切れ）")
+                body = raw_body.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            raise PartnerError(f"MCP が HTTP {exc.code} を返しました: {exc.read()[:200]!r}") from exc
+            try:
+                why = repr(exc.read1(200))
+            except (OSError, http.client.HTTPException, ValueError) as unread:
+                why = f"（本文は読めません: {unread}）"
+            raise PartnerError(f"MCP が HTTP {exc.code} を返しました: {why}") from exc
         except (urllib.error.URLError, OSError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                raise PartnerTimeout(f"MCP が {method} に答えません（{self.spec['url']}、時間切れ）") from exc
             raise PartnerError(f"MCP につながりません（{self.spec['url']}）: {getattr(exc, 'reason', exc)}") from exc
+        except (http.client.HTTPException, ValueError) as exc:
+            raise PartnerError(f"MCP の返事が読めません（{self.spec['url']}）: {type(exc).__name__}: {exc}") from exc
         if "id" not in message or not body:
             return None
         if body.lstrip().startswith("event:") or body.lstrip().startswith("data:"):
@@ -439,31 +587,67 @@ class McpClient:
                 if raw.startswith("data:"):
                     body = raw[5:].strip()
                     break
-        return json.loads(body)
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise PartnerError(f"MCP の返事が JSON ではありません（{self.spec['url']}）: {body[:200]}") from exc
 
     def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._id += 1
         reply = self._send({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params})
         if reply is None:
             raise PartnerError(f"{method} に返事がありません")
+        if not isinstance(reply, dict):
+            raise PartnerError(f"{method} の返事の形が違います: {str(reply)[:200]}")
         if "error" in reply:
             err = reply["error"]
-            raise PartnerError(f"{method} が断られました: {err.get('message', err)}")
-        return reply.get("result") or {}
+            raise PartnerError(f"{method} が断られました: {err.get('message', err) if isinstance(err, dict) else err}")
+        result = reply.get("result") or {}
+        if not isinstance(result, dict):
+            raise PartnerError(f"{method} の結果の形が違います: {str(result)[:200]}")
+        return result
 
     def _notify(self, method: str) -> None:
         self._send({"jsonrpc": "2.0", "method": method})
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return list(self._request("tools/list", {}).get("tools") or [])
+        tools = self._request("tools/list", {}).get("tools") or []
+        if not isinstance(tools, list) or not all(
+                isinstance(t, dict) and isinstance(t.get("name"), str)
+                and isinstance(t.get("inputSchema") or {}, dict) for t in tools):
+            raise PartnerError(f"道具の一覧の形が違います: {str(tools)[:200]}")
+        return tools
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return self._request("tools/call", {"name": name, "arguments": args})
+        result = self._request("tools/call", {"name": name, "arguments": args})
+        content = result.get("content") or []
+        if not isinstance(content, list) or not all(isinstance(c, dict) for c in content):
+            raise PartnerError(f"{name} の結果の形が違います: {str(content)[:200]}")
+        return result
 
 
 def list_tools(partner: dict[str, Any]) -> list[dict[str, Any]]:
     with McpClient(partner["mcp"]) as c:
         return c.list_tools()
+
+
+_silent: dict[str, tuple[float, str]] = {}   # 相手の id と口 → 黙った時刻と理由
+
+
+def _list_tools_unless_silent(partner: dict[str, Any]) -> list[dict[str, Any]]:
+    """道具の一覧。直前に黙った相手は、SILENT_TTL のあいだ起こさずに同じ理由を返す。
+    覚えるのは時間切れだけ。すぐ分かる失敗は、相手が戻ったらすぐ使えるよう毎回見る。"""
+    key = json.dumps([partner["id"], partner["mcp"]], sort_keys=True, default=str)
+    at, why = _silent.get(key, (0.0, ""))
+    if why and time.monotonic() - at < SILENT_TTL:
+        raise PartnerTimeout(why)
+    try:
+        tools = list_tools(partner)
+    except PartnerTimeout as exc:
+        _silent[key] = (time.monotonic(), str(exc))
+        raise
+    _silent.pop(key, None)
+    return tools
 
 
 def call_tool(partner: dict[str, Any], name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -472,7 +656,7 @@ def call_tool(partner: dict[str, Any], name: str, args: dict[str, Any]) -> dict[
 
 
 def _text_of(result: dict[str, Any]) -> str:
-    parts = [c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text"]
+    parts = [str(c.get("text") or "") for c in result.get("content") or [] if c.get("type") == "text"]
     text = "\n".join(p for p in parts if p) or json.dumps(result, ensure_ascii=False)
     return ("（相手が失敗と言っています）\n" + text) if result.get("isError") else text
 
@@ -481,6 +665,7 @@ def _text_of(result: dict[str, Any]) -> str:
 
 TOOLSET_TTL = 120.0
 _toolset_cache: list[Any] = [0.0, None, None]
+_toolset_lock = threading.Lock()   # 同時に呼ばれても、相手を二重に起こさない（/mcp と役職の実行は別のスレッド）
 
 
 def toolset(fresh: bool = False) -> dict[str, tuple[ToolSpec, Any]]:
@@ -488,16 +673,20 @@ def toolset(fresh: bool = False) -> dict[str, tuple[ToolSpec, Any]]:
 
     一覧を取るには相手の MCP を毎回起こす（数秒かかる）ので、2 分は前の一覧を使い回す。
     一覧が取れない相手は黙って外す（相手が落ちていても会社は回る）。"""
-    import time  # noqa: PLC0415
-    now = time.monotonic()
     # 相手の顔ぶれや口が変わったら、2 分を待たずに取り直す
     key = json.dumps([[p["id"], p.get("mcp")] for p in load() if p.get("mcp")], sort_keys=True, default=str)
-    if (not fresh and _toolset_cache[1] is not None and _toolset_cache[2:] == [key]
-            and now - _toolset_cache[0] < TOOLSET_TTL):
-        return _toolset_cache[1]
-    out = _toolset_uncached()
-    _toolset_cache[:] = [now, out, key]
-    return out
+
+    def cached() -> dict[str, tuple[ToolSpec, Any]] | None:
+        at, tools, cached_key = _toolset_cache  # 1 度に取る。見てから返すまでに、ほかのスレッドが消すことがある
+        return tools if cached_key == key and time.monotonic() - at < TOOLSET_TTL else None
+    if not fresh and (hit := cached()) is not None:
+        return hit
+    with _toolset_lock:
+        if not fresh and (hit := cached()) is not None:
+            return hit  # 待っているあいだに、ほかのスレッドが取った
+        out = _toolset_uncached()
+        _toolset_cache[:] = [time.monotonic(), out, key]
+        return out
 
 
 def _toolset_uncached() -> dict[str, tuple[ToolSpec, Any]]:
@@ -507,7 +696,7 @@ def _toolset_uncached() -> dict[str, tuple[ToolSpec, Any]]:
         if not mcp or not (mcp.get("url") or (mcp.get("command") and mcp.get("cwd"))):
             continue
         try:
-            tools = list_tools(partner)
+            tools = _list_tools_unless_silent(partner)
         except PartnerError:
             continue
         for t in tools:

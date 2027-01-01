@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from . import paths
+from .proc import hidden
 
 
 def _log(root: Path, text: str) -> None:
@@ -114,6 +116,43 @@ def refresh_bundled(app_root: Path, workspace: Path, known: set[str] | None = No
     return result
 
 
+def ensure_ignore(workspace: Path) -> int:
+    """作業場の .gitignore に足りない行だけを足す。オーナーの書いた行は残す。足した行数を返す。
+    文字コードを決めつけて読むとオーナーの行を壊すので、バイトのまま比べて後ろに足す。"""
+    ignore = workspace / ".gitignore"
+    try:
+        current = ignore.read_bytes() if ignore.exists() else b""
+        have = {line.strip() for line in current.removeprefix(b"\xef\xbb\xbf").splitlines()}
+        missing = [line.encode("utf-8") for line in paths.WORKSPACE_IGNORE if line.encode("utf-8") not in have]
+        if missing:
+            gap = b"\n" if current and not current.endswith(b"\n") else b""
+            with ignore.open("ab") as fh:
+                fh.write(gap + b"\n".join(missing) + b"\n")
+        return len(missing)
+    except OSError as exc:
+        _log(workspace, f"ensure_ignore failed: {exc}")
+        return 0
+
+
+def untrack_keys(workspace: Path) -> int:
+    """もう追跡されている鍵のファイルを、追跡から外す（.gitignore は追跡中の物には効かない）。ファイルは残す。
+    外したことは次のコミットで履歴に入る。前のコミットに残った中身は消えない。外した数を返す。"""
+    if not (workspace / ".git").exists() or not shutil.which("git"):
+        return 0
+    try:
+        found = subprocess.run(["git", "ls-files", "-z", "-c", "-i", *(f"--exclude={p}" for p in paths.KEY_IGNORE)],
+                               cwd=workspace, check=True, capture_output=True, timeout=60, **hidden()).stdout
+        names = [n for n in found.decode("utf-8", "surrogateescape").split("\0") if n]
+        if names:
+            subprocess.run(["git", "--literal-pathspecs", "rm", "-q", "-f", "--cached", "--", *names],
+                           cwd=workspace, check=True, capture_output=True, timeout=60, **hidden())
+            _log(workspace, f"untrack_keys: {names}")
+        return len(names)
+    except (subprocess.SubprocessError, OSError) as exc:
+        _log(workspace, f"untrack_keys failed: {exc}")
+        return 0
+
+
 def ensure_workspace(app_root: Path, workspace: Path) -> int:
     """作業場にプログラムの同梱物（company.yaml、agents、product、docs）を足し、更新で変わった物を反映する。
     手の入った物は触らない。返すのは足した数。"""
@@ -128,9 +167,8 @@ def ensure_workspace(app_root: Path, workspace: Path) -> int:
         if src.exists():
             added += copy_missing(src, workspace / name)
     (workspace / "data" / "decisions").mkdir(parents=True, exist_ok=True)
-    ignore = workspace / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("data/settings.json\ndata/models/\nupdates/\n__pycache__/\n*.pyc\nmigrate.log\n", encoding="utf-8")
+    ensure_ignore(workspace)
+    untrack_keys(workspace)
     if added:
         _log(workspace, f"ensure_workspace: {added} files added from {app_root}")
     return added

@@ -111,11 +111,20 @@ def list_models(n_ctx: int = 8192) -> list[dict[str, Any]]:
 
 
 def recommended(n_ctx: int = 8192) -> str | None:
-    """この機械に入る中で一番大きいカタログの模型。"""
-    for m in list_models(n_ctx):
-        if m["id"] in {e["id"] for e in CATALOG} and m["fit"]["fits"]:
+    """この機械のメモリ（か GPU）に収まる中で、一番大きいカタログの模型。
+
+    メモリを超える模型も fit は「動く（遅い）」と返すが、勧めはしない。勧めに従うと 20GB を取ったうえで実用にならず、
+    最初の起動で自動で取る物にもなる。どれも収まらない機械では、一番小さい物を返す。
+    メモリの量が取れない機械では、確かめずに大きい物を勧めないよう None を返す。"""
+    from . import hardware  # noqa: PLC0415
+    known = {e["id"] for e in CATALOG}
+    models = [m for m in list_models(n_ctx) if m["id"] in known and m["fit"]["fits"]]
+    for m in models:
+        if not m["fit"].get("slow") and (m["fit"]["where"] == "gpu" or hardware.memory().get("total")):
             return m["id"]
-    return None
+    if not hardware.memory().get("total"):
+        return None
+    return min(models, key=lambda m: m["bytes"])["id"] if models else None
 
 
 @dataclass

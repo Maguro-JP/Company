@@ -181,6 +181,8 @@ def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "task_list":
             return {"tasks": tasks.listing(args.get("status"), args.get("role"))}
         if name == "task_add":
+            if error := tasks.role_error(args.get("role")):
+                return {"error": error}
             return tasks.add(args["title"], args.get("role") or "", args.get("note", ""), by="mcp",
                              priority=args.get("priority", 2), kind=args.get("kind") or "その他",
                              night=bool(args.get("night")))

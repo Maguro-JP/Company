@@ -61,9 +61,20 @@ def read_file(args: dict[str, Any]) -> str:
 
 def write_file(args: dict[str, Any]) -> str:
     path = _resolve(args["path"])
+    content = args.get("content")
+    # 小さいモデルは content を付け忘れたり、別の名前で送ったりする。空として書くと、既にあるファイルが 0 バイトになり、
+    # モデルには成功と返るので直しも入らない。中身が無い呼び出しは書かずに、言い直させる
+    if not isinstance(content, str):
+        return f"引数が不正です: content（書く中身の文字列）がありません。{args['path']} は書き換えていません。中身を content に入れて、もう一度呼んでください。"
+    if paths.is_key_file(path):
+        return f"鍵を持つファイルなので、{args['path']} は書き換えていません（設定は会社の画面から変えます）。"
+    if content == "" and path.is_file() and path.stat().st_size > 0:
+        return f"中身が空なので、{args['path']} は書き換えていません（既にある中身が消えます）。書く中身を content に入れてください。"
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = args.get("content", "")
-    path.write_text(content, encoding="utf-8", newline="\n")
+    # 書いている途中で落ちても、元のファイルが半分だけの中身にならないよう、別名に書いてから名前を替える
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
     return f"書き込みました: {args['path']} ({len(content)} 文字)"
 
 

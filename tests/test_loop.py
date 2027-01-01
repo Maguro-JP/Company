@@ -10,13 +10,15 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from company import tools as toolkit  # noqa: E402
+from company import loop, tools as toolkit  # noqa: E402
 from company.loop import run_loop  # noqa: E402
 from company.providers import OpenAICompatibleProvider, ProviderError  # noqa: E402
 
@@ -54,6 +56,9 @@ class FakeLLM:
                     self._send(500, {"error": "台本が尽きました"})
                     return
                 step = outer.script.pop(0)
+                if "body" in step:  # 失敗の返事や、形の違う返事をそのまま返す
+                    self._send(step.get("status", 200), step["body"])
+                    return
                 message = {"role": "assistant", "content": step.get("text")}
                 if "tool" in step:
                     name, args = step["tool"]
@@ -170,7 +175,8 @@ class LocalLLMLoopTest(unittest.TestCase):
         self.assertEqual(result.turns, 0)
 
     def test_server_error_becomes_error_event_not_crash(self):
-        result, _ = self._run([])  # 台本なし → 500
+        with mock.patch.object(loop, "_wait", lambda stop, seconds: False):  # 500 はやり直すので、待ちを飛ばす
+            result, _ = self._run([])  # 台本なし → 500
         self.assertEqual(result.stopped_reason, "error")
         self.assertEqual(self.events[-1]["type"], "error")
 
@@ -331,6 +337,90 @@ class ContextOverflowTest(unittest.TestCase):
         self.assertTrue(any("まとめさせます" in e.get("text", "") for e in events))
         self.assertIn("結果: " + "x" * 50, P.final_prompt)  # 道具の結果は渡す
         self.assertNotIn("調べます", P.final_prompt)  # 自分の道具の呼び出しは渡さない
+
+
+
+class RetryTest(unittest.TestCase):
+    """core-6: 一時の失敗だけを、上限のある回数だけやり直す。待ちは loop._wait を差し替えて、実際には待たない。"""
+
+    class _P:
+        def __init__(self, script):
+            self.script = list(script)
+            self.calls = 0
+
+        def user_message(self, text):
+            return {"role": "user", "content": text}
+
+        def tool_results(self, results):
+            return [{"role": "tool", "content": out} for _c, out in results]
+
+        def complete(self, system, history, tools, temperature):
+            from company.providers import Turn
+            self.calls += 1
+            step = self.script.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return Turn(text=step, assistant_message={"role": "assistant", "content": step})
+
+    def _run(self, script, stop=None, wait=None):
+        self.waits, self.events = [], []
+
+        def fake_wait(stop, seconds):
+            self.waits.append(seconds)
+            return wait(stop) if wait else False
+
+        p = self._P(script)
+        with mock.patch.object(loop, "_wait", fake_wait):
+            return run_loop(p, "s", "t", {}, self.events.append, stop=stop, role="ceo"), p
+
+    def test_transient_failure_is_retried_until_the_answer(self):
+        """503・429・時間切れのあとに答えが来たら done。待つことを画面に出し、error は出さない。"""
+        for kind in ("unavailable", "rate_limited", "timeout"):
+            with self.subTest(kind=kind):
+                r, p = self._run([ProviderError("混んでいます", kind), "答え"])
+                self.assertEqual((r.stopped_reason, r.final_text, p.calls), ("done", "答え", 2))
+                self.assertTrue(any("もう一度聞きます" in e["text"] for e in self.events if e["type"] == "status"))
+                self.assertFalse(any(e["type"] == "error" for e in self.events))
+
+    def test_retries_are_limited(self):
+        """相手がずっと落ちていたら、決めた回数でやめて error にする。間隔は延びる。"""
+        r, p = self._run([ProviderError("落ちています", "unavailable")] * 20)
+        self.assertEqual((r.stopped_reason, p.calls), ("error", len(loop.RETRY_WAITS) + 1))
+        self.assertEqual(self.waits, sorted(self.waits))
+        self.assertEqual(self.events[-1]["type"], "error")
+
+    def test_slow_failures_do_not_retry_forever(self):
+        """1 回の失敗に長くかかる相手（生成の時間切れ）には、回数が残っていても、かけた時間でやめる。"""
+        clock = iter([0.0, loop.RETRY_TOTAL_SECONDS + 1.0])
+        with mock.patch.object(loop, "_now", lambda: next(clock)):
+            r, p = self._run([ProviderError("時間切れ", "timeout"), "答え"])
+        self.assertEqual((r.stopped_reason, p.calls), ("error", 1))
+
+    def test_permanent_failures_are_not_retried(self):
+        """鍵の誤り、枠切れ、無いモデルは、待っても直らないのでやり直さない。"""
+        for kind in ("auth", "quota_exhausted", "model_missing", "invalid_request"):
+            with self.subTest(kind=kind):
+                r, p = self._run([ProviderError("だめ", kind), "答え"])
+                self.assertEqual((r.stopped_reason, p.calls, self.waits), ("error", 1, []))
+
+    def test_stop_during_the_wait(self):
+        """待っている間に止められたら、もう聞かずに stopped で終わる。"""
+        stop = threading.Event()
+
+        def pressed(ev):
+            ev.set()
+            return True
+
+        r, p = self._run([ProviderError("混んでいます", "rate_limited"), "答え"], stop=stop, wait=pressed)
+        self.assertEqual((r.stopped_reason, p.calls), ("stopped", 1))
+
+    def test_real_wait_returns_at_once_when_stopped(self):
+        """本物の待ちは、止める合図ですぐ戻る（30 秒を待ち切らない）。"""
+        stop = threading.Event()
+        threading.Timer(0.05, stop.set).start()
+        started = time.monotonic()
+        self.assertTrue(loop._wait(stop, 30))
+        self.assertLess(time.monotonic() - started, 5)
 
 
 
