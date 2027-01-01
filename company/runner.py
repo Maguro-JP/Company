@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import itertools
 import json
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -393,9 +394,23 @@ def context_for(settings: dict[str, Any]) -> int:
     return local_llm.planned_context(str(settings.get("model") or ""), ctx, layers)
 
 
+# 内蔵エンジンの文脈の割り当て（割合は推測の値）。文脈の大きさに合わせて決めた文字数を渡していたが、働き方・道具の一覧・
+# 会社の現状だけで文脈の 5〜7 割を使い、道具の結果が 1 つしか入らなかった（読んでから書く仕事が、書く前に打ち切られた）。
+# いつも渡す文は、合わせて文脈の半分までにし、残りを、道具の往復と答えに空ける。
+# 文字から字句への換算は、デフォルトのモデル（qwen2.5）の字句器で数えた値で、少なめに見る:
+# 日本語の文は 1 字句が 1.44〜1.67 文字、道具の一覧の行は 1.9〜2.15 文字、コードは 2.9 文字ほど。
+JA_CHARS_PER_TOKEN = 1.5
+TOOL_CHARS_PER_TOKEN = 2.0
+WORKSTYLE_SHARE = 0.12   # 働き方
+TOOLS_SHARE = 0.15       # 道具の一覧（会社の道具と、つないだツールの道具）
+DECISIONS_SHARE = 0.08   # 直近の意思決定記録
+SMALL_CONTEXT = 4096     # ここまでの文脈では、会社の現状を要点だけにする
+
+
 def result_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
-    """道具の結果 1 つの上限の文字数。内蔵エンジンはコンテキストが小さいので、その 3 割（1 トークン ≒ 2 文字）に収める。
-    クラウドの模型は大きいので切らない。"""
+    """道具の結果 1 つの上限の文字数。内蔵エンジンは、文脈の 6 割の文字数（コードなら文脈の 2 割、日本語の文なら 4 割ほど）で切る。
+    これは粗い上限で、字句で数えた切り詰めは、内蔵エンジンが呼び出しのたびにする（local_llm.fit_messages）。
+    クラウドのモデルは大きいので切らない。"""
     if settings.get("provider") != "builtin":
         return 0
     ctx = context_for(settings) if ctx is None else ctx
@@ -412,24 +427,46 @@ def notes_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
 
 
 def decisions_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
-    """直近の意思決定記録に使う文字数の上限（値は推測）。内蔵エンジンは、文脈の 1 割ほどに収める。"""
+    """直近の意思決定記録に使う文字数の上限。内蔵エンジンは、文脈の割り当て（DECISIONS_SHARE）に収める。"""
     if settings.get("provider") != "builtin":
         return context_builder.DECISIONS_CHARS
     ctx = context_for(settings) if ctx is None else ctx
-    return 900 if ctx <= 4096 else 2400 if ctx <= 8192 else 6000
+    return min(context_builder.DECISIONS_CHARS, int(ctx * DECISIONS_SHARE * JA_CHARS_PER_TOKEN))
 
 
-def _partner_tool_order(extra: dict[str, Any], hint: str) -> list[str]:
-    """相手の道具を、渡す順に並べる。指示に名前の出た相手と道具を先にし、残りは相手ごとに 1 つずつ回す
-    （先に登録された相手の道具だけで上限が埋まって、ほかの相手の道具が 1 つも渡らない、を避ける）。"""
-    low = hint.lower()
+def workstyle_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """働き方の文に使う文字数の上限。内蔵エンジンは、文脈の割り当て（WORKSTYLE_SHARE）に収める。"""
+    ctx = context_for(settings) if ctx is None else ctx
+    if settings.get("provider") != "builtin":
+        return workstyle.budget_for(ctx)
+    return min(workstyle.budget_for(ctx), int(ctx * WORKSTYLE_SHARE * JA_CHARS_PER_TOKEN))
 
-    def mentioned(name: str) -> bool:
-        partner, _, bare = name.partition("__")
+
+def brief_only(settings: dict[str, Any], ctx: int | None = None) -> bool:
+    """会社の現状を、要点だけにするか。内蔵エンジンの小さい文脈では、全文（千字句ほど）が文脈の 3 割を使う。
+    詳しい現状は、役職が read_file で読める。"""
+    if settings.get("provider") != "builtin":
+        return False
+    return (context_for(settings) if ctx is None else ctx) <= SMALL_CONTEXT
+
+
+def _partner_tool_order(extra: dict[str, Any], *hints: str) -> list[str]:
+    """相手の道具を、渡す順に並べる。hints（オーナーの指示、役職の定義の順）に名前の出た道具、名前の出た相手の道具の順に先にし、
+    残りは相手ごとに 1 つずつ回す（先に登録された相手の道具だけで上限が埋まって、ほかの相手の道具が 1 つも渡らない、を避ける）。"""
+    def tool_named(name: str, low: str) -> bool:
+        bare = name.partition("__")[2].lower()
+        # 相手の名前を付けずに書かれた道具の名前も拾う。ほかの相手の同じ名前の道具を、完全な名前の中の一致で拾わない
+        return name.lower() in low or (bool(bare) and re.search(rf"(?<![a-z0-9_]){re.escape(bare)}(?![a-z0-9_])", low) is not None)
+
+    def partner_named(name: str, low: str) -> bool:
         label = extra[name][0].description.partition("]")[0].lstrip("[").strip().lower()  # 説明の頭の [相手の名前]
-        return any(word and word in low for word in (partner.lower(), label, bare.lower()))
+        return any(word and word in low for word in (name.partition("__")[0].lower(), label))
 
-    first = [name for name in extra if low and mentioned(name)]
+    first: list[str] = []
+    for hint in hints:
+        low = hint.lower()
+        for named in (tool_named, partner_named):
+            first += [name for name in extra if low and name not in first and named(name, low)]
     seen = set(first)
     groups: dict[str, list[str]] = {}
     for name in extra:
@@ -440,22 +477,23 @@ def _partner_tool_order(extra: dict[str, Any], hint: str) -> list[str]:
 
 
 def tools_for(settings: dict[str, Any], can_write: bool, autonomy: dict[str, Any],
-              ctx: int | None = None, hint: str = "") -> tuple[dict[str, Any], int]:
-    """役職に渡す道具と、渡さなかった数。hint は、オーナーの指示の文（名前の出た相手の道具を先に渡す）。
+              ctx: int | None = None, hint: str = "", role_text: str = "") -> tuple[dict[str, Any], int]:
+    """役職に渡す道具と、渡さなかった数。hint はオーナーの指示の文、role_text は役職の定義
+    （名前の出た相手の道具を、指示、定義の順に先に渡す）。
 
     内蔵エンジンは、道具の一覧を指示の文に書く。つないだ相手のツールの道具が多いと、一覧だけで文脈が埋まって、
     最初の呼び出しから入りきらなくなる。会社の道具は全部渡し、相手の道具は、一覧の文字数が上限に収まる分だけ渡す。
-    上限は文脈の 4 分の 1（4096 では 15%）で、1 トークン ≒ 2 文字で数える（値は推測）。"""
+    上限は、文脈の割り当て（TOOLS_SHARE）。"""
     core = toolkit.toolset(can_write, autonomy)
     extra = partners.toolset()
     if settings.get("provider") != "builtin" or not extra:
         return {**core, **extra}, 0
     from . import local_llm  # noqa: PLC0415
     ctx = context_for(settings) if ctx is None else ctx
-    budget = int(ctx * (0.15 if ctx <= 4096 else 0.25)) * 2
+    budget = int(ctx * TOOLS_SHARE * TOOL_CHARS_PER_TOKEN)
     used = len(local_llm.tool_instructions([spec for spec, _ in core.values()]))
     out, dropped = dict(core), 0
-    for name in _partner_tool_order(extra, hint):
+    for name in _partner_tool_order(extra, hint, role_text):
         spec, fn = extra[name]
         cost = len(local_llm.tool_line(spec)) + 1
         if used + cost > budget:
@@ -471,7 +509,7 @@ def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: b
     ctx = context_for(settings) if ctx is None else ctx
     head = ("オーナーの指示が最優先です。役職の定義や会社の現状より、この後の「オーナーの指示」を優先し、指示に無いことはしないでください。\n\n"
             if instructed else "")
-    return f"{head}{workstyle.build(max_chars=workstyle.budget_for(ctx))}\n\n{agent_instructions}"
+    return f"{head}{workstyle.build(max_chars=workstyle_chars_for(settings, ctx))}\n\n{agent_instructions}"
 
 
 def run_role(
@@ -482,7 +520,7 @@ def run_role(
     settings = settings_for_role(settings, role)
     ctx = context_for(settings)  # 1 回だけ数える（内蔵エンジンの見込みは、GPU の空きを調べるので軽くない）
     # 指示があるときは全文の文脈を渡さない。1.5B の模型が「参考」の全文を答えに書き写した（Windows の実走 run 34）
-    shared = (context_builder.brief(config) if instruction
+    shared = (context_builder.brief(config) if instruction or brief_only(settings, ctx)
               else context_builder.build(config, cadence, decisions_chars_for(settings, ctx)))
     can_write = role in WRITER_ROLES and bool(config.autonomy.get("write_code", True))
 
@@ -494,7 +532,7 @@ def run_role(
         run.emit({"type": "error", "role": role, "text": str(exc)})
         return None
 
-    tools, dropped = tools_for(settings, can_write, config.autonomy, ctx, instruction or "")
+    tools, dropped = tools_for(settings, can_write, config.autonomy, ctx, instruction or "", agent.instructions)
     if dropped:
         run.emit({"type": "status", "role": role,
                   "text": f"つないだツールの道具 {dropped} 件は、文脈に入りきらないので渡していません（設定でコンテキスト長を増やすか、クラウドの AI を選ぶと使えます）"})

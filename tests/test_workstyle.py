@@ -29,6 +29,14 @@ class WorkstyleTest(unittest.TestCase):
         self.assertIn("## オーナーが決めたこと", text)
         self.assertNotIn("## tidy", text)
 
+    def test_small_budget_keeps_the_top_decisions(self):
+        """上限が小さくて、決めたことの上から 8 件が入らないとき。入るだけを上から入れる
+        （前は全部を落として、優先の低い「失敗の記録」だけが入っていた）。"""
+        text = workstyle.build(max_chars=700)
+        self.assertIn("## オーナーが決めたこと", text)
+        self.assertIn("ユーザーがすべての一番上", text)
+        self.assertLessEqual(len(text), 700 + 200)
+
     def test_decisions_do_not_exceed_max_chars(self):
         text = workstyle.build(max_chars=50)
         self.assertNotIn("## オーナーが決めたこと", text)

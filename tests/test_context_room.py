@@ -8,10 +8,12 @@
 - 出力の上限で切れた返事は、答えにも道具の呼び出しにもならず、短く書き直させる
 - 道具の呼び出しを書こうとして読めなかった返事は、答えにならない
 - 控え、意思決定記録、道具の一覧の長さが、実際の文脈の長さに合わせて決まる
+- 内蔵エンジンは、古い道具の結果を頭だけにして履歴を文脈に収め、道具の往復を続けられる。いつも渡す文は、往復の分を残す
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 import tempfile
@@ -24,11 +26,19 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from company import context as context_builder  # noqa: E402  上で検索パスを足してから読む
+from company import config as config_module  # noqa: E402
+from company import (
+    context as context_builder,  # noqa: E402  上で検索パスを足してから読む
+)
 from company import hardware, local_llm, partners, runner  # noqa: E402
 from company import tools as toolkit  # noqa: E402
 from company.loop import run_loop  # noqa: E402
-from company.providers import OpenAICompatibleProvider, ProviderError, ToolSpec, Turn  # noqa: E402
+from company.providers import (  # noqa: E402
+    OpenAICompatibleProvider,
+    ProviderError,
+    ToolSpec,
+    Turn,
+)
 from tests.test_run_outcomes import OutcomeCase  # noqa: E402
 
 
@@ -96,16 +106,23 @@ class BuiltinCutTest(EngineCase):
     """内蔵エンジンが、切れた返事と、余りの無い呼び出しを見分ける。"""
 
     def test_reply_cut_at_the_context_edge_is_a_context_error(self):
-        """余りはあるが、返事がそれより長くて文脈の端で切れた。切れた文を返さずに、文脈の失敗にする。"""
+        """答えの余り（文脈の 4 分の 1）を空けられないまま生成し、返事が文脈の端で切れた。切れた文を返さずに、文脈の失敗にする。"""
         for stream in (False, True):
             with self.subTest(stream=stream):
-                p, _ = self.provider(["あ" * 400], n_ctx=400)  # 入力は 100 字句ほどで、余りは 300 字句ほど
+                p, _ = self.provider(["あ" * 1000], n_ctx=2000)  # 入力は 1600 字句で、余りは 400 字句（空けたい余りは 500）
                 if stream:
                     p.on_delta = lambda _d: None
                 with self.assertRaises(ProviderError) as ctx:
-                    p.complete("s" * 60, [p.user_message("t" * 20)], [], 0.2)
+                    p.complete("s" * 1500, [p.user_message("t" * 84)], [], 0.2)
                 self.assertEqual(ctx.exception.kind, "context_too_long")
-                self.assertIn("コンテキスト長（400）", str(ctx.exception))
+                self.assertIn("コンテキスト長（2000）", str(ctx.exception))
+
+    def test_long_reply_with_the_room_reserved_is_marked_cut(self):
+        """答えの余りを空けてあったのに、それを使い切って文脈の端で切れた返事は、長すぎる返事。短く書き直させれば入るので、文脈の失敗にしない。"""
+        p, _ = self.provider(["あ" * 3000], n_ctx=2000)  # 入力は 100 字句ほど。出力の上限（2048）より先に、文脈の端（1900）で切れる
+        turn = p.complete("s" * 60, [p.user_message("t" * 20)], [], 0.2)
+        self.assertTrue(turn.cut)
+        self.assertLess(len(turn.text), 2048)
 
     def test_no_room_to_answer_is_refused_before_generating(self):
         """答えを書く余りが無い（残り 40 字句）。生成させると、切れた道具の呼び出しが返るので、生成の前に断る。"""
@@ -162,7 +179,7 @@ class LoopWithEngineTest(EngineCase):
             return LoopWithEngineTest.ANSWER
         read = sum("<tool_result" in (m.get("content") or "") for m in messages if m["role"] == "user")
         if read < 2:
-            return '<tool_call>{"name": "read_file", "arguments": {"path": "%s"}}' % ("a.md", "b.md")[read]
+            return "<tool_call>" + json.dumps({"name": "read_file", "arguments": {"path": ("a.md", "b.md")[read]}})
         return CUT_CALL
 
     def run_with(self, n_ctx: int, script=None, max_tokens: int = 2048, notes_chars: int = 400):
@@ -213,6 +230,63 @@ class LoopWithEngineTest(EngineCase):
         result, _, events = self.run_with(10 ** 6, ['```json\n{\n  "name": "read_file",\n  "arguments": {"path": "a.md"', self.ANSWER])
         self.assertEqual((result.stopped_reason, result.final_text), ("done", self.ANSWER))
         self.assertTrue(any("道具の呼び方が読めなかった" in e.get("text", "") for e in events))
+
+
+class WindowTest(EngineCase):
+    """内蔵エンジンが、履歴を文脈に収めて、道具の往復を続ける（古い結果は頭だけ、最後の結果は空いている分まで）。"""
+
+    FILES = ("a.md", "b.md", "c.md", "d.md", "e.md")
+    ANSWER = "5 つとも読みました。"
+
+    @staticmethod
+    def model(messages: list[dict]) -> str:
+        """a.md から e.md まで順に読み、全部読んだら答える。"""
+        read = sum(local_llm._is_result(m) for m in messages)
+        if read < len(WindowTest.FILES):
+            return "<tool_call>" + json.dumps({"name": "read_file", "arguments": {"path": WindowTest.FILES[read]}})
+        return WindowTest.ANSWER
+
+    def run_with(self, n_ctx: int):
+        for name in self.FILES:
+            (self.dir / name).write_text(f"{name} の頭です。\n" + "あ" * 1500 + f"\n{name} の終わりです。", encoding="utf-8")
+        p, engine = self.provider(self.model, n_ctx)
+        events: list[dict] = []
+        tools = {name: entry for name, entry in toolkit.toolset(False).items() if name == "read_file"}
+        result = run_loop(p, "あなたは CEO です。", "a.md から e.md まで読んで", tools, events.append,
+                          max_turns=8, role="ceo", result_chars=2000)
+        return result, engine, events
+
+    def test_work_goes_on_when_three_results_do_not_fit(self):
+        """文脈は、道具の結果が 3 つ入らない大きさ。古い結果を頭だけにして 5 つ読み終え、モデルが自分で答える
+        （前は、入らなくなった所で道具を取り上げて、答えを書かせていた）。"""
+        _, probe, _ = self.run_with(10 ** 6)
+        n_ctx = sum(len(m["content"]) for m in probe.calls[3]["messages"])  # 結果が 3 つ載った呼び出しの大きさ
+        result, engine, events = self.run_with(n_ctx)
+        self.assertEqual((result.stopped_reason, result.final_text, result.tool_calls), ("done", self.ANSWER, 5))
+        self.assertFalse([e["text"] for e in events if e["type"] == "status" and "文脈がいっぱい" in e["text"]])
+        last = engine.calls[-1]["messages"]
+        results = [m["content"] for m in last if local_llm._is_result(m)]
+        self.assertEqual(len(results), 5)
+        self.assertIn("e.md の終わりです。", results[-1], "いま読ませる最後の結果を縮めた")
+        self.assertIn("a.md の頭です。", results[0], "古い結果の頭を残していない")
+        self.assertNotIn("a.md の終わりです。", results[0])
+        self.assertIn("もう一度読んでください", results[0])
+        self.assertEqual(last[1]["content"], "a.md から e.md まで読んで", "指示の文を縮めた")
+
+    def test_one_huge_result_is_clipped_to_what_is_left(self):
+        """最後の結果 1 つが、空いている分より大きい。文脈の失敗にせず、入る所まで切り詰めて読ませる。渡された履歴は書き換えない。"""
+        p, engine = self.provider(["読みました。"], n_ctx=2000)
+        history = [p.user_message("t" * 50), {"role": "assistant", "content": "c" * 75},
+                   {"role": "user", "content": '<tool_result name="read_file">\n' + "あ" * 3000 + "\n</tool_result>"}]
+        before = copy.deepcopy(history)
+        turn = p.complete("s" * 300, history, [], 0.2)
+        self.assertEqual((turn.text, turn.cut), ("読みました。", False))
+        self.assertEqual(history, before)
+        sent = engine.calls[0]["messages"]
+        self.assertTrue(sent[-1]["content"].startswith('<tool_result name="read_file">\nあああ'))
+        self.assertIn("文脈に入りきらない", sent[-1]["content"])
+        asked = sum(len(m["content"]) + local_llm.PER_MESSAGE_TOKENS for m in sent)
+        self.assertLessEqual(asked + local_llm.answer_room(2000, 2048), 2000, "答えを書く余りが残っていない")
 
 
 class LoopCutTest(unittest.TestCase):
@@ -374,7 +448,7 @@ class RunnerBudgetTest(OutcomeCase):
 
     def test_partner_tools_do_not_fill_the_builtin_context(self):
         """つないだ相手の道具が 150 件あっても、内蔵エンジンの最初の呼び出しが文脈に入る。渡さなかった数は画面に出す。
-        字句は 2 文字で 1 つと数える（道具の結果の上限を決めている見積もりと同じ）。"""
+        字句は 2 文字で 1 つと数える（道具の一覧の割り当てと同じ換算）。"""
         engine = EdgeEngine(["こんにちは。特にありません。"], n_ctx=8192, chars_per_token=2)
         runner.save_settings({"provider": "builtin", "model": "m.gguf", "context": 8192, "gpu_layers": 0})
         run = runner.Run(id="r1", kind="role", target="t", started_at="2026-01-01T00:00:00")
@@ -386,6 +460,42 @@ class RunnerBudgetTest(OutcomeCase):
         self.assertIn("aas__tool_0 ", system.replace("(", " "))
         self.assertNotIn("aas__tool_149", system)
         self.assertTrue(any("渡していません" in e.get("text", "") for e in run.events if e["type"] == "status"))
+
+    def test_standing_text_leaves_room_for_the_tool_round_trips(self):
+        """いつも渡す文（働き方・役職・道具の一覧・会社の現状）と答えの余りを引いても、道具の往復に、文脈の 15% 以上が残る。
+        つないだ相手の道具が 150 件、意思決定記録が長い、という重い場合で見る（前は、8192 でも残りが無かった）。
+        字句は、割り当てと同じ換算（日本語の文は 1.5 文字、道具の一覧は 2 文字で 1 つ）で見積もる。本物の字句器では、これより 3〜7% 少なかった。"""
+        records = self.dir / "long-decisions"
+        records.mkdir()
+        for i in range(3):
+            (records / f"2026-12-0{i + 1}-review.md").write_text("長い報告。" * 4000, encoding="utf-8")
+        config = runner.load_config()
+        roles = sorted(path.stem for path in config_module.AGENTS_DIR.glob("*.md"))
+        self.assertIn("builder", roles)
+        with self.many_partner_tools(), mock.patch.object(context_builder, "DECISIONS_DIR", records):
+            for ctx in (4096, 8192, 16384):
+                settings = {"provider": "builtin", "model": "m.gguf", "context": ctx, "gpu_layers": 0}
+                for role in roles:
+                    agent = config_module.load_agent(role)
+                    shared = (context_builder.brief(config) if runner.brief_only(settings, ctx)
+                              else context_builder.build(config, "build", runner.decisions_chars_for(settings, ctx)))
+                    prose = runner._system_for(agent.instructions, settings, False, ctx) + runner._task_for(role, shared, None)
+                    tools, _ = runner.tools_for(settings, role in runner.WRITER_ROLES, config.autonomy, ctx, "", agent.instructions)
+                    listing = local_llm.tool_instructions([spec for spec, _ in tools.values()])
+                    standing = len(prose) / runner.JA_CHARS_PER_TOKEN + len(listing) / runner.TOOL_CHARS_PER_TOKEN
+                    left = ctx - local_llm.answer_room(ctx, 2048) - standing
+                    with self.subTest(ctx=ctx, role=role):
+                        self.assertGreaterEqual(left, ctx * 0.15, f"いつも渡す文が {int(standing)} 字句")
+
+    def test_tools_named_in_the_role_definition_come_before_the_rest(self):
+        """役職の定義が名前を出している相手の道具（CEO の IDEAMAN）は、上限で落とさない側に回す。オーナーの指示に出た相手は、その前。"""
+        settings = {"provider": "builtin", "model": "m.gguf", "context": 4096, "gpu_layers": 0}
+        with self.two_partners():
+            tools, _ = runner.tools_for(settings, False, {}, role_text="迷ったら chara__tool_3 で絵を 1 つ受け取る")
+            self.assertIn("chara__tool_3", tools)
+            self.assertFalse([name for name in tools if name.startswith("aas__")], "定義に出た相手より先に、ほかの相手の道具を渡した")
+            tools, _ = runner.tools_for(settings, False, {}, hint="AdaptiveAIStudio で作って", role_text="迷ったら chara__tool_3 で絵を 1 つ受け取る")
+            self.assertIn("aas__tool_0", tools)
 
     def test_other_providers_get_every_partner_tool(self):
         with self.many_partner_tools():

@@ -539,6 +539,84 @@ def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
     return before, ToolCall(id=f"call_{abs(hash(m.group(1))) % 10**8}", name=name, arguments=dict(args))
 
 
+ANSWER_SHARE = 4         # 答えを書く余りに空ける、文脈の割合の逆数（4 分の 1。値は推測）
+STUB_CHARS = 240         # 古い道具の結果を頭だけにするときに残す文字数（値は推測）
+MIN_RESULT_TOKENS = 96   # 最後の道具の結果を切り詰めるときに、残す最低の字句の数（値は推測）
+_RESULT_HEAD = '<tool_result name="'
+_STUB_NOTE = "\n…（前の結果なので、ここから先を省きました。要るときは、同じ道具でもう一度読んでください）\n</tool_result>"
+_CLIP_NOTE = "\n…（文脈に入りきらないので、ここから先を省きました）\n</tool_result>"
+
+
+def _is_result(message: dict) -> bool:
+    """道具の結果を運ぶ発話か（BuiltinProvider.tool_results が作る形）。指示の文と、やり直しの一言は縮めない。"""
+    return message.get("role") == "user" and str(message.get("content") or "").startswith(_RESULT_HEAD)
+
+
+def _stub(content: str) -> str:
+    """古い道具の結果を、頭だけにする。縮まらない短い結果は、そのまま返す。"""
+    if len(content) <= STUB_CHARS + len(_STUB_NOTE):
+        return content
+    head = content[:STUB_CHARS]
+    nl = head.rfind("\n")
+    return (head[:nl] if nl > STUB_CHARS // 2 else head) + _STUB_NOTE
+
+
+def _clip_to(engine, content: str, limit: int) -> str:
+    """道具の結果を、字句の数が limit に収まる所まで切り詰める。文字と字句の比は中身で変わるので、数え直しながら縮める。"""
+    have, keep, cut = _count_tokens(engine, content), len(content), content
+    for _ in range(8):
+        if have <= limit:
+            break
+        keep = max(1, int(keep * limit / max(1, have) * 0.95))
+        cut = content[:keep] + _CLIP_NOTE
+        have = _count_tokens(engine, cut)
+    return cut
+
+
+def answer_room(ctx: int, max_tokens: int) -> int:
+    """答えを書くために空けておく字句の数。道具の呼び出し（書き込むファイルの中身を含む）も、ここに書く。"""
+    return min(max_tokens, max(MIN_ANSWER_TOKENS, ctx // ANSWER_SHARE))
+
+
+def fit_messages(engine, messages: list[dict], ctx: int, room: int) -> tuple[list[dict], int]:
+    """履歴を文脈に収める。返すのは、エンジンに渡す発話の並びと、数えた字句の数。元の並びは書き換えない。
+
+    道具の結果は、読んだあとは要点しか要らないのに、履歴に全文が残り続ける。文脈の小さいモデルでは、
+    2 つ目の結果で文脈が埋まり、読んでから書く仕事が、書く前に打ち切られていた。
+    古い結果から順に頭だけにし、それでも入らなければ、最後の結果を空いている分に切り詰める。
+    毎回、元の履歴から同じ順で決めるので、いちど縮めた結果は次の回も同じ形になる（先頭からの一致が崩れず、エンジンの読み直しが増えない）。
+    """
+    def size(message: dict) -> int:
+        return _count_tokens(engine, str(message.get("content") or "")) + PER_MESSAGE_TOKENS
+
+    sizes = [size(m) for m in messages]
+    total = sum(sizes)
+    if total + room <= ctx:
+        return messages, total
+    fitted = list(messages)
+    results = [i for i, m in enumerate(fitted) if _is_result(m)]
+    for i in results[:-1]:
+        if total + room <= ctx:
+            break
+        content = str(fitted[i]["content"])
+        short = _stub(content)
+        if short == content:
+            continue
+        fitted[i] = {**fitted[i], "content": short}
+        shrunk = size(fitted[i])
+        total += shrunk - sizes[i]
+        sizes[i] = shrunk
+    if total + room > ctx and results:
+        last = results[-1]
+        free = ctx - (total - sizes[last])  # 最後の結果と答えに使える字句の数
+        # 答えの余りを空けて残る分を結果に使う。それでは結果がほとんど残らないときは、半分ずつに分ける（答えには最低の余りを残す）
+        spare = max(free - room, min(free // 2, free - MIN_ANSWER_TOKENS))
+        if MIN_RESULT_TOKENS <= spare < sizes[last]:
+            fitted[last] = {**fitted[last], "content": _clip_to(engine, str(fitted[last]["content"]), spare - PER_MESSAGE_TOKENS)}
+            total += size(fitted[last]) - sizes[last]
+    return fitted, total
+
+
 class _NoRoom(Exception):
     """答えを書く余りが文脈に無い。"""
 
@@ -575,13 +653,16 @@ class BuiltinProvider:
         messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
         on_delta = getattr(self, "on_delta", None)
         finish = None
+        roomy = False
         try:
             with _ENGINE_LOCK:
                 # 答えを書く余りを先に数える。余りが無いまま生成させると、llama.cpp は残りの数字句だけを書いて黙って切り、
                 # 切れた道具の呼び出しが答えとして残る（Windows の実走で、答えが read_file の JSON の途中で終わった）
-                asked = _count_tokens(engine, "\n".join(str(m.get("content") or "") for m in messages)) + PER_MESSAGE_TOKENS * len(messages)
+                room = answer_room(ctx, self.max_tokens)
+                messages, asked = fit_messages(engine, messages, ctx, room)
                 if asked + MIN_ANSWER_TOKENS > ctx:
                     raise _NoRoom
+                roomy = asked + room <= ctx
                 if on_delta is None:
                     resp = engine.create_chat_completion(
                         messages=messages, temperature=temperature, max_tokens=self.max_tokens, repeat_penalty=1.15,
@@ -626,8 +707,9 @@ class BuiltinProvider:
         if finish == "length":
             # length は、出力の上限まで書いたか、文脈の端に当たったかのどちらか。llama.cpp は出力の上限を文脈の残りに縮めるので、
             # 上限より手前で切れていれば、文脈の端。どちらの返事も途中で切れているので、答えにも道具の呼び出しにもしない
+            # 文脈の端でも、答えの余りを空けてあったなら、余りを使い切るほど長い返事を書いたということ。短く書き直させれば入る
             written = int(usage.get("completion_tokens", 0))
-            if written + max(8, self.max_tokens // 50) < self.max_tokens:  # 字句の数え直しのずれを見込む
+            if written + max(8, self.max_tokens // 50) < self.max_tokens and not roomy:  # 字句の数え直しのずれを見込む
                 raise ProviderError(self._context_text(ctx), "context_too_long")
             cut = True
         return self._turn_from(raw, usage, tools, cut)
