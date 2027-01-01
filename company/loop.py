@@ -213,7 +213,9 @@ def run_loop(
                       "text": "返事が 2 回続けて、長すぎて途中で切れました。最後まで書けていないので完了にしません。指示を小さく分けてください"})
                 return LoopResult("", turn, tool_calls_total, usage, "error")
             emit({"type": "status", "role": role, "text": "返事が長すぎて途中で切れたので、短く書き直させます"})
-            history.append(provider.user_message("前の返事は、長すぎて途中で切れたので、受け取っていません。同じ内容を、もっと短く書き直してください。"))
+            history.append(provider.user_message(
+                "前の返事は、長すぎて途中で切れたので、受け取っていません。同じ内容を、もっと短く書き直してください。"
+                "ファイルを書く途中だったなら、1 回に書く量を減らして、小さく分けて書いてください。"))
             continue
         cut = 0
 
@@ -242,7 +244,8 @@ def run_loop(
             emit({"type": "status", "role": role, "text": f"道具の呼び方が読めなかったので言い直させます（{malformed} 回目）"})
             if malformed >= 2:
                 emit({"type": "error", "role": role,
-                      "text": "模型が道具の形を守れません。小さい模型（0.5B）ではよく起きます。設定で 1.5B 以上の模型を選んでください"})
+                      "text": "モデルが、道具の呼び方の形を 2 回続けて守れませんでした。小さいモデルでよく起きます。"
+                              "指示を短く分けるか、設定で大きいモデルを選んでください"})
                 return LoopResult("", turn, tool_calls_total, usage, "error")
             names = ", ".join(tools) or "（道具なし）"
             history.append(provider.user_message(

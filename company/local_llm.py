@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import urllib.request
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -468,7 +469,7 @@ def strip_tool_shapes(raw: str) -> str:
             break
         body, a, b = found
         try:
-            obj = json.loads(body)
+            obj = json.loads(body, strict=False)
         except json.JSONDecodeError:
             obj = None
         if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
@@ -483,60 +484,70 @@ def strip_tool_shapes(raw: str) -> str:
 _CALL_SHAPE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"name"\s*:')
 
 
-def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
-    """返答からツール呼び出しを取り出す。無ければ (本文, None)。
+_FENCE_EDGES = re.compile(r"\A\s*```(?:json)?\s*|\s*```\s*\Z")
 
-    小さい模型は </tool_call> を閉じずに <tool_call> を何個も続けて吐くことがある（Windows の実走で 1,300 トークン分出た）。
+
+def _is_call(data: Any, tagged: bool, known: Collection[str] | None) -> bool:
+    """読めた JSON が、道具の呼び出しか。<tool_call> のタグの無い JSON は、arguments か parameters があるか、
+    名前が渡した道具にあるときだけ（答えに載った package.json の塊を、道具の呼び出しと読まない）。"""
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+        return False
+    return tagged or "arguments" in data or "parameters" in data or (known is not None and data["name"] in known)
+
+
+def parse_tool_call(text: str, known: Collection[str] | None = None) -> tuple[str, ToolCall | None]:
+    """返答からツール呼び出しを取り出す。無ければ (本文, None)。known は、渡した道具の名前。
+
+    小さいモデルは </tool_call> を閉じずに <tool_call> を何個も続けて吐くことがある（Windows の実走で 1,300 トークン分出た）。
     最初の 1 個だけを、括弧の釣り合いで切り出す。残りは捨てる（次のターンで道具の結果を見てから続ける）。"""
+    raw, at, tagged = None, 0, False
     tag = text.find("<tool_call>")
-    m = None
     if tag >= 0:
         found = _first_json_object(text, tag)
         if found:
-            raw, _s, _e = found
-
-            class _M:  # TOOL_CALL_RE と同じ形で返す
-                def group(self, _i):
-                    return raw
-
-                def start(self):
-                    return tag
-            m = _M()
-    if m is None:
+            raw, at, tagged = found[0], tag, True
+    if raw is None:
         m = JSON_BLOCK_RE.search(text)
-    if m is None:
+        if m:
+            raw, at = m.group(1), m.start()
+    if raw is None:
         # 1.5B は <tool_call> を付けずに {"name": ..., "arguments": ...} だけを吐くことがある（Windows の実走 run 35）。
-        # 本文がその 1 個の JSON だけなら道具の呼び出しとして読む
-        stripped = text.strip()
+        # 本文がその 1 個の JSON だけなら道具の呼び出しとして読む。``` を開いたまま閉じずに終わった返事も、同じに読む
+        stripped = _FENCE_EDGES.sub("", text).strip()
         if stripped.startswith("{") and stripped.endswith("}") and '"name"' in stripped:
             found = _first_json_object(stripped, 0)
             if found and found[2] >= len(stripped) - 1:
                 raw = found[0]
-
-                class _B:
-                    def group(self, _i):
-                        return raw
-
-                    def start(self):
-                        return 0
-                m = _B()
-    if not m:
+    if raw is None:
         return text.strip(), None
     try:
-        data = json.loads(m.group(1))
+        data = json.loads(raw, strict=False)  # 小さいモデルは、文字列の中に改行をそのまま書く（書き込むファイルの中身）
     except json.JSONDecodeError:
         return text.strip(), None
-    name = data.get("name")
-    if not isinstance(name, str):
+    if not _is_call(data, tagged, known):
         return text.strip(), None
     args = data.get("arguments") or data.get("parameters") or {}
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = json.loads(args, strict=False)
         except json.JSONDecodeError:
             args = {"_raw": args}
-    before = text[: m.start()].strip()
-    return before, ToolCall(id=f"call_{abs(hash(m.group(1))) % 10**8}", name=name, arguments=dict(args))
+    if not isinstance(args, dict):
+        args = {"_raw": args}  # 配列や数字。道具の側が「引数が不正です」と返して、モデルに直させる
+    return text[:at].strip(), ToolCall(id=f"call_{abs(hash(raw)) % 10**8}", name=data["name"], arguments=args)
+
+
+def broken_call(raw: str, known: Collection[str]) -> bool:
+    """返事の頭が道具の呼び出しの JSON の形なのに、読めなかったか。答えに載っただけの JSON（読めて、呼び出しではない物）は数えない。"""
+    if not _CALL_SHAPE.match(raw):
+        return False
+    found = _first_json_object(raw, 0)
+    if not found:
+        return True  # 括弧が閉じていない（途中で終わった）
+    try:
+        return _is_call(json.loads(found[0], strict=False), False, known)
+    except json.JSONDecodeError:
+        return True
 
 
 ANSWER_SHARE = 4         # 答えを書く余りに空ける、文脈の割合の逆数（4 分の 1。値は推測）
@@ -722,8 +733,9 @@ class BuiltinProvider:
 
     def _turn_from(self, raw: str, usage: dict[str, Any], tools: list[Any], cut: bool = False) -> Turn:
         if tools:
-            text, call = parse_tool_call(raw)
-            malformed = call is None and bool(_CALL_SHAPE.match(raw))
+            known = {str(getattr(tool, "name", "")) for tool in tools}
+            text, call = parse_tool_call(raw, known)
+            malformed = call is None and broken_call(raw, known)
         else:
             # 道具を渡していないのに道具の形を書いたら、それは答えではないので文だけを残す（上限で答えを書かせる 1 回）
             text, call, malformed = strip_tool_shapes(raw), None, False

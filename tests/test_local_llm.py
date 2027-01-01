@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from company import local_llm, tools as toolkit  # noqa: E402
 from company.loop import run_loop  # noqa: E402
 from company.providers import ToolSpec  # noqa: E402
+from tests.test_context_room import EngineCase  # noqa: E402
 
 TINY = local_llm.MODELS_DIR / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 
@@ -238,6 +239,93 @@ class ToolCallParseTest(unittest.TestCase):
         self.assertEqual(before, "考えます。")
         self.assertEqual(call.name, "write_file")
         self.assertIn("x", call.arguments["content"])
+
+
+class CallShapesTest(unittest.TestCase):
+    """小さいモデルが書く、崩れた形の道具の呼び出しと、道具の呼び出しに見える答えを読み分ける。"""
+
+    KNOWN = {"read_file", "list_files", "write_file"}
+
+    def test_raw_newlines_inside_a_string_are_read(self):
+        """content の中に改行をそのまま書いた呼び出し（JSON としては不正）。書き込む中身を落とさずに読む。"""
+        text = '<tool_call>{"name": "write_file", "arguments": {"path": "a.py", "content": "def f():\n    return 1\n"}}</tool_call>'
+        _, call = local_llm.parse_tool_call(text, self.KNOWN)
+        self.assertIsNotNone(call)
+        self.assertEqual(call.arguments["content"], "def f():\n    return 1\n")
+
+    def test_arguments_of_the_wrong_type_do_not_raise(self):
+        """arguments が配列や数字。dict にできずに ValueError・TypeError が漏れて、実行ごと落ちていた。"""
+        for bad in ('["product"]', "3"):
+            with self.subTest(arguments=bad):
+                _, call = local_llm.parse_tool_call(f'<tool_call>{{"name": "list_files", "arguments": {bad}}}</tool_call>', self.KNOWN)
+                self.assertEqual(call.name, "list_files")
+                self.assertIn("_raw", call.arguments)
+
+    def test_json_in_an_answer_is_not_a_call(self):
+        """答えに載せた package.json の塊（name はあるが、arguments が無く、渡した道具の名前でもない）。"""
+        answer = 'package.json はこうです。\n```json\n{"name": "app", "version": "1.0.0", "scripts": {"test": "node test.js"}}\n```\n以上です。'
+        text, call = local_llm.parse_tool_call(answer, self.KNOWN)
+        self.assertIsNone(call)
+        self.assertEqual(text, answer)
+
+    def test_known_tool_without_arguments_is_still_a_call(self):
+        """引数を省いた呼び出し（list_files）は、名前が渡した道具にあれば、囲みの中でも道具の呼び出し。"""
+        _, call = local_llm.parse_tool_call('```json\n{"name": "list_files"}\n```', self.KNOWN)
+        self.assertIsNotNone(call)
+        self.assertEqual((call.name, call.arguments), ("list_files", {}))
+
+    def test_unclosed_fence_with_a_whole_call_is_read(self):
+        """``` を閉じずに終わった返事でも、JSON が最後までそろっていれば読む。"""
+        _, call = local_llm.parse_tool_call('```json\n{"name": "read_file", "arguments": {"path": "a.md"}}\n', self.KNOWN)
+        self.assertIsNotNone(call)
+        self.assertEqual(call.arguments, {"path": "a.md"})
+
+    def test_json_answer_is_not_marked_as_a_broken_call(self):
+        """答えが JSON の塊で始まっていても、読めなかった道具の呼び出しとして言い直させない。"""
+        p = local_llm.BuiltinProvider.__new__(local_llm.BuiltinProvider)
+        spec = ToolSpec(name="read_file", description="", parameters={"type": "object", "properties": {}})
+        turn = p._turn_from('```json\n{"name": "app", "version": "1.0.0"}\n```\nこれが package.json です。', {}, [spec])
+        self.assertEqual((turn.tool_calls, turn.malformed), ([], False))
+        self.assertIn("package.json", turn.text)
+
+
+class CallShapesLoopTest(EngineCase):
+    """崩れた形の呼び出しでも、実行の輪が落ちず、書く仕事が通り、答えを削らない。"""
+
+    def run_with(self, script, write: bool = False):
+        (self.dir / "a.md").write_text("中身です。", encoding="utf-8")
+        p, engine = self.provider(script, 10 ** 6)
+        events: list[dict] = []
+        result = run_loop(p, "あなたは実装担当です。", "a.md を読んで", toolkit.toolset(write), events.append, max_turns=4, role="builder")
+        return result, engine, events
+
+    def test_arguments_of_the_wrong_type_go_back_to_the_model(self):
+        """arguments が配列。実行ごと落とさず、「引数が不正です」を返して続けさせる。"""
+        result, engine, _ = self.run_with(['<tool_call>{"name": "read_file", "arguments": ["a.md"]}</tool_call>', "読めませんでした。"])
+        self.assertEqual((result.stopped_reason, result.final_text), ("done", "読めませんでした。"))
+        self.assertIn("引数が不正です", engine.calls[1]["messages"][-1]["content"])
+
+    def test_file_with_raw_newlines_is_written(self):
+        """改行をそのまま書いた write_file で、ファイルができる（前は「道具の呼び方が読めなかった」で、書けなかった）。"""
+        call = '<tool_call>{"name": "write_file", "arguments": {"path": "b.py", "content": "def f():\n    return 1\n"}}</tool_call>'
+        result, _, events = self.run_with([call, "書きました。"], write=True)
+        self.assertEqual(result.stopped_reason, "done")
+        self.assertEqual((self.dir / "b.py").read_text(encoding="utf-8"), "def f():\n    return 1\n")
+        self.assertFalse([e for e in events if e["type"] == "status" and "読めなかった" in e["text"]])
+
+    def test_answer_with_a_json_block_is_the_answer(self):
+        """答えに package.json の塊が入っている。道具の呼び出しと読んで、答えを途中で切らない。"""
+        answer = 'package.json はこうです。\n```json\n{"name": "app", "version": "1.0.0"}\n```\n以上です。'
+        result, _, _ = self.run_with([answer])
+        self.assertEqual((result.stopped_reason, result.final_text, result.tool_calls), ("done", answer, 0))
+
+
+class OutputCapTest(unittest.TestCase):
+    def test_output_cap_grows_with_the_context(self):
+        """1 回の返事の上限は、文脈の 4 分の 1（2048 に固定で、文脈の大きいモデルでも、長いファイルを 1 回で書けなかった）。"""
+        from company.providers import make_provider
+        caps = {ctx: make_provider({"provider": "builtin", "model": "m.gguf", "context": ctx}).max_tokens for ctx in (4096, 8192, 32768)}
+        self.assertEqual(caps, {4096: 2048, 8192: 2048, 32768: 8192})
 
 
 class LoadRetryTest(unittest.TestCase):

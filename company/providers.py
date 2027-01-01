@@ -401,10 +401,14 @@ def make_provider(settings: dict[str, Any]) -> Provider:
     if kind == "builtin":
         from .local_llm import BuiltinProvider  # noqa: PLC0415
 
+        n_ctx = int(settings.get("context") or 8192)
         return BuiltinProvider(
             model=model,
-            n_ctx=int(settings.get("context") or 8192),
+            n_ctx=n_ctx,
             n_gpu_layers=int(settings.get("gpu_layers", -1)),
+            # 1 回の返事の上限。文脈の 4 分の 1 まで（答えの余りと同じ。local_llm.answer_room）。
+            # 2048 に固定していたので、文脈の大きいモデルでも、長いファイルを 1 回で書けなかった
+            max_tokens=max(2048, n_ctx // 4),
         )
     if kind == "anthropic":
         return AnthropicProvider(model=model, api_key=settings.get("api_key") or "")
