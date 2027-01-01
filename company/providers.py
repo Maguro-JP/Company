@@ -40,6 +40,8 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     assistant_message: Any = None  # 履歴に積むプロバイダ固有の形
     usage: dict[str, int] = field(default_factory=dict)
+    cut: bool = False        # 出力の上限で、返事が途中で切れた。切れた文は答えとして扱わない
+    malformed: bool = False  # 道具の呼び出しを書こうとした形だが、読めなかった（本文の JSON から道具を読む相手だけが立てる）
 
 
 class Provider(Protocol):
@@ -247,6 +249,8 @@ class OpenAICompatibleProvider:
                 "input": int(usage.get("prompt_tokens", 0)),
                 "output": int(usage.get("completion_tokens", 0)),
             },
+            # length は、出力の上限（または文脈の長さ）で返事が途中で切れた印。切れた道具の呼び出しは、引数が欠けているので実行しない
+            cut=choice.get("finish_reason") == "length",
         )
 
 
@@ -315,6 +319,9 @@ class AnthropicProvider:
         except Exception as exc:
             raise ProviderError(f"Anthropic API エラー: {exc}") from exc
 
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason == "model_context_window_exceeded":  # 会話がモデルの文脈の端まで来て、返事が途中で止まった
+            raise ProviderError("会話が長くなり、モデルのコンテキスト長を超えました。", "context_too_long")
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         for block in response.content:
@@ -330,6 +337,7 @@ class AnthropicProvider:
                 "input": response.usage.input_tokens,
                 "output": response.usage.output_tokens,
             },
+            cut=stop_reason == "max_tokens",  # 出力の上限で途中で切れた。切れた tool_use は引数が欠けているので実行しない
         )
 
 

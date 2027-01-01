@@ -13,6 +13,7 @@ from .config import Config, DECISIONS_DIR, METRICS_PATH
 
 RECENT_DECISIONS = 3
 RECENT_METRIC_ROWS = 8
+DECISIONS_CHARS = 12000  # 推測の値。直近の意思決定記録に使う文字数の合計の上限。文脈の小さいモデルには、呼ぶ側がもっと小さい値を渡す
 
 
 AUTONOMY_LABELS = {
@@ -36,15 +37,32 @@ def _metrics_block(path: Path = METRICS_PATH) -> str:
     return "\n".join(lines)
 
 
-def _decisions_block(directory: Path = DECISIONS_DIR) -> str:
+def _decisions_block(directory: Path | None = None, max_chars: int = DECISIONS_CHARS) -> str:
+    """直近の意思決定記録。1 件は、役職の報告を全部つないだ物なので、長さに上限が無い。
+
+    全文を渡すと、記録がたまった会社では最初の呼び出しから文脈を超えて、朝会も制作も始まらなくなる。
+    上限を件数で割った分だけを渡し、続きは read_file で読めると書く。"""
+    directory = DECISIONS_DIR if directory is None else directory
     if not directory.exists():
         return "（過去の意思決定記録はまだありません）"
     files = sorted(directory.glob("*.md"))[-RECENT_DECISIONS:]
     if not files:
         return "（過去の意思決定記録はまだありません）"
-    return "\n\n".join(
-        f"--- {f.name} ---\n{f.read_text(encoding='utf-8').strip()}" for f in files
-    )
+    each = max(200, max_chars // len(files))
+    parts = []
+    for f in files:
+        try:
+            body = f.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as exc:  # 読めない 1 件で、役職の実行ごと落とさない
+            body = f"（読めませんでした: {exc}）"
+        if len(body) > each:
+            try:
+                where = f.relative_to(config_module.ROOT).as_posix()
+            except ValueError:
+                where = f.name
+            body = body[:each] + f"\n…（長いので {len(body) - each} 文字を省きました。全文は read_file で {where} を読めます）"
+        parts.append(f"--- {f.name} ---\n{body}")
+    return "\n\n".join(parts)
 
 
 RECENT_RUNS = 8
@@ -99,7 +117,7 @@ def brief(config: Config) -> str:
     ])
 
 
-def build(config: Config, cadence: str) -> str:
+def build(config: Config, cadence: str, decisions_chars: int = DECISIONS_CHARS) -> str:
     company = config.company
     autonomy = config.autonomy
     lines = [
@@ -146,7 +164,7 @@ def build(config: Config, cadence: str) -> str:
         _group_block(),
         "",
         "## 直近の意思決定記録",
-        _decisions_block(),
+        _decisions_block(max_chars=decisions_chars),
         "",
         "## 今回のサイクル",
         f"- 種別: {cadence}",

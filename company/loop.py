@@ -82,6 +82,26 @@ def _history_text(item: Any) -> str:
     return ""
 
 
+def _is_context_error(exc: ProviderError) -> bool:
+    """文脈（コンテキスト長）に入りきらない、という失敗か。種類で見て、種類の付かない相手は文で見る。"""
+    return exc.kind == "context_too_long" or "コンテキスト長" in str(exc)
+
+
+def _notes(history: list[Any], limit: int) -> str:
+    """ここまでの道具の結果の控え。文脈がいっぱいになったときに、途中の往復の代わりに渡す。
+
+    自分の書いた道具の呼び出しは入れない。見せると、小さいモデルは答えの代わりにそれを真似る
+    （3B の実走で、答えに read_file の JSON が混ざった）。先に読んだ物から順に、同じ結果は 1 回だけ。
+    limit は全体の文字数の上限。小さい文脈（4096）に 4,000 文字の控えを渡すと、控えだけで埋まって答えを書く余りが無くなる。"""
+    each = max(300, limit * 3 // 10)
+    seen: list[str] = []
+    for item in history[1:]:
+        text = _history_text(item)
+        if text and text[:each] not in seen:
+            seen.append(text[:each])
+    return "\n---\n".join(seen)[:limit]
+
+
 def _args_preview(args: dict[str, Any], limit: int = 200) -> str:
     try:
         text = json.dumps(args, ensure_ascii=False)
@@ -102,11 +122,13 @@ def run_loop(
     role: str = "",
     max_total_tokens: int = 0,
     result_chars: int = 0,
+    notes_chars: int = 4000,
 ) -> LoopResult:
     """max_total_tokens は入力＋出力の合計の上限。0 なら無制限。
     超えたターンで止める（途中では切れないので、上限を少し超えて止まる）。
     result_chars は道具の結果 1 つを模型に返す上限の文字数。0 なら切らない。
-    小さいコンテキスト（4096）で read_file の結果をそのまま返すと 2 回で溢れた（Windows の実走 run 36）。"""
+    小さいコンテキスト（4096）で read_file の結果をそのまま返すと 2 回で溢れた（Windows の実走 run 36）。
+    notes_chars は、文脈がいっぱいになったときに渡し直す、道具の結果の控えの上限の文字数。"""
     history: list[Any] = [provider.user_message(task)]
     specs = [spec for spec, _ in tools.values()]
     turn_box = {"n": 0}
@@ -140,6 +162,7 @@ def run_loop(
     final_text = ""
     malformed = 0
     empty = 0
+    cut = 0
 
     for turn in range(1, max_turns + 1):
         if stop is not None and stop.is_set():
@@ -154,18 +177,11 @@ def run_loop(
         except ProviderError as exc:
             # 道具の結果が積もって文脈に入りきらなくなった。人ならメモを見返して結論を書く場面なので、
             # 途中の往復を落とし、道具なしで答えだけを書かせる（3B・8192 の実走で 3 回目の道具のあとに起きた）
-            if "コンテキスト長" in str(exc) and len(history) > 1:
+            if _is_context_error(exc) and len(history) > 1:
                 emit({"type": "status", "role": role, "text": "文脈がいっぱいになったので、ここまでで分かったことから答えをまとめさせます"})
-                # 道具の結果だけを渡す。自分の書いた道具の呼び出しを見せると、小さい模型は答えの代わりにそれを真似る
-                # （3B の実走で、答えに read_file の JSON が混ざった）。先に読んだ物から順に、同じ結果は 1 回だけ
-                seen: list[str] = []
-                for h in history[1:]:
-                    c = _history_text(h)
-                    if c and c[:1200] not in seen:
-                        seen.append(c[:1200])
-                notes = "\n---\n".join(seen)[:4000]
-                history = [provider.user_message(task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + notes +
-                                                 "\n\n道具は使わずに、答えだけを短く書いてください。")]
+                history = [provider.user_message(
+                    task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + _notes(history, notes_chars) +
+                    "\n\n道具は使わずに、指示への答えだけを短く書いてください。終わっていない作業があるときだけ、最後に 1 行で書いてください。")]
                 try:
                     result = ask(history, [])
                 except _Stopped:
@@ -173,7 +189,9 @@ def run_loop(
                 except ProviderError as exc2:
                     emit({"type": "error", "role": role, "text": str(exc2)})
                     return LoopResult(final_text, turn, tool_calls_total, usage, "error")
-                if result.text:
+                for key, value in (result.usage or {}).items():
+                    usage[key] = usage.get(key, 0) + int(value or 0)
+                if result.text and not result.cut:  # ここでも途中で切れた文は、答えにしない
                     final_text = result.text
                     emit({"type": "text", "role": role, "text": result.text, "turn": turn})
                     emit({"type": "status", "role": role, "text": f"完了（{turn} ターン, {tool_calls_total} ツール呼び出し）"})
@@ -185,12 +203,29 @@ def run_loop(
 
         usage["input"] += result.usage.get("input", 0)
         usage["output"] += result.usage.get("output", 0)
+
+        # 出力の上限で途中で切れた返事。答えでも道具の呼び出しでもない（切れた引数で書き込むと、途中までのファイルができる）。
+        # 履歴にも積まない。積むと、次の回の文脈を切れた文が埋める。短く書き直させ、2 回続いたら、その仕事は 1 回に書けないとして止める
+        if result.cut:
+            cut += 1
+            if cut >= 2:
+                emit({"type": "error", "role": role,
+                      "text": "返事が 2 回続けて、長すぎて途中で切れました。最後まで書けていないので完了にしません。指示を小さく分けてください"})
+                return LoopResult("", turn, tool_calls_total, usage, "error")
+            emit({"type": "status", "role": role, "text": "返事が長すぎて途中で切れたので、短く書き直させます"})
+            history.append(provider.user_message("前の返事は、長すぎて途中で切れたので、受け取っていません。同じ内容を、もっと短く書き直してください。"))
+            continue
+        cut = 0
+
         if result.text or result.tool_calls:  # 空の発言を積むと、次の依頼ごと断る相手がある
             history.append(result.assistant_message)
 
+        # 道具の形を書こうとして読めなかった返事（閉じていない <tool_call>、途中までの JSON）
+        unreadable = not result.tool_calls and (result.malformed or "<tool_call>" in (result.text or ""))
+
         # 道具の呼び出しの無い、読める文だけが答え。道具と一緒に出た文（「まず読みます」など）は途中の文で、
         # 答えとして扱うと、そのあとで落ちた実行に成果があるように見える
-        answered = bool(result.text) and not result.tool_calls and "<tool_call>" not in result.text
+        answered = bool(result.text) and not result.tool_calls and not unreadable
 
         spent = usage["input"] + usage["output"]
         if max_total_tokens and spent >= max_total_tokens and not answered:  # 答えまで来ていれば、上限を超えても終わった仕事
@@ -202,7 +237,7 @@ def run_loop(
 
         # 道具の形が壊れている（<tool_call> と書いたのに読めない）。小さい模型が閉じずに繰り返すと起きる。
         # 本文として出さず、形を教えて言い直させる。2 回続いたら、その模型では無理として止める
-        if not result.tool_calls and "<tool_call>" in (result.text or ""):
+        if unreadable:
             malformed += 1
             emit({"type": "status", "role": role, "text": f"道具の呼び方が読めなかったので言い直させます（{malformed} 回目）"})
             if malformed >= 2:
@@ -282,7 +317,7 @@ def run_loop(
         last = ask(history, [])
         for k, v in (last.usage or {}).items():
             usage[k] = usage.get(k, 0) + int(v or 0)
-        if last.text and not last.tool_calls and "<tool_call>" not in last.text:
+        if last.text and not last.tool_calls and not last.cut and not last.malformed and "<tool_call>" not in last.text:
             final_text = last.text
             emit({"type": "text", "role": role, "text": last.text, "turn": max_turns + 1})
     except _Stopped:

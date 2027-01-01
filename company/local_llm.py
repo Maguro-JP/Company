@@ -347,6 +347,38 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
         return _ENGINES[key]
 
 
+MIN_ANSWER_TOKENS = 256   # 推測の値。答えを書く余りがこれより少ないときは、生成させずに「文脈がいっぱい」として扱う
+PER_MESSAGE_TOKENS = 8    # 推測の値。チャットの雛形が 1 通ごとに足す字句（役割の印と区切り）の見積もり
+
+
+def _context_of(engine, fallback: int) -> int:
+    """エンジンが実際に持っている文脈の長さ。機械に合わせて縮めて読み込んだときは、設定の値より小さい。"""
+    n_ctx = getattr(engine, "n_ctx", None)
+    try:
+        value = int(n_ctx()) if callable(n_ctx) else int(n_ctx or 0)
+    except (TypeError, ValueError, AttributeError, RuntimeError):  # 閉じたエンジンや、古い版の違う形
+        value = 0
+    return value if value > 0 else fallback
+
+
+def planned_context(model_id: str, n_ctx: int = 8192, n_gpu_layers: int = -1) -> int:
+    """そのモデルを読み込むときに、実際に使う文脈の長さ。「おまかせ」では、メモリが足りないと 4096 に縮む。
+
+    道具の結果や働き方の文の長さは、設定の値ではなく、この値に合わせる。縮んだのに設定の値のつもりで渡すと、
+    2 回目の道具の結果で文脈が溢れる。読み込み済みならその値を、まだなら同じ計算（hardware.plan）の結果を返す。"""
+    path = model_path(model_id)
+    engine = _ENGINES.get((str(path), n_ctx, n_gpu_layers))  # 鍵は取らない。生成中の鍵を待つと、次の役職が何分も始まらない
+    if engine is not None:
+        return _context_of(engine, n_ctx)
+    if n_gpu_layers != -1:
+        return n_ctx
+    try:
+        from . import hardware  # noqa: PLC0415
+        return int(hardware.plan(path.stat().st_size, hardware.gguf_block_count(path), n_ctx)["n_ctx"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return n_ctx  # モデルがまだ無い、読めない。見込みを出せないので、設定の値のまま
+
+
 def _count_tokens(engine, text: str) -> int:
     """エンジンの字句器で数える。無ければ 4 文字 1 トークンで概算する。"""
     tokenize = getattr(engine, "tokenize", None)
@@ -356,6 +388,14 @@ def _count_tokens(engine, text: str) -> int:
         except Exception:
             pass
     return max(1, len(text) // 4) if text else 0
+
+
+def tool_line(t: ToolSpec) -> str:
+    """道具の一覧の 1 行。内蔵エンジンは道具を指示の文に書くので、1 行の長さがそのまま文脈を使う。"""
+    props = t.parameters.get("properties", {})
+    required = set(t.parameters.get("required", []))
+    args = ", ".join(f"{k}{'' if k in required else '?'}: {v.get('description', v.get('type', ''))}" for k, v in props.items())
+    return f"- {t.name}({args}) — {t.description}"
 
 
 def tool_instructions(tools: list[ToolSpec]) -> str:
@@ -371,11 +411,7 @@ def tool_instructions(tools: list[ToolSpec]) -> str:
         "",
         "使えるツール:",
     ]
-    for t in tools:
-        props = t.parameters.get("properties", {})
-        required = set(t.parameters.get("required", []))
-        args = ", ".join(f"{k}{'' if k in required else '?'}: {v.get('description', v.get('type', ''))}" for k, v in props.items())
-        lines.append(f"- {t.name}({args}) — {t.description}")
+    lines += [tool_line(t) for t in tools]
     # 小さいモデルは説明だけだと書式を落とす。1つ例を見せると安定する。
     first = tools[0]
     example_args = {k: "..." for k in first.parameters.get("required", [])}
@@ -443,6 +479,10 @@ def strip_tool_shapes(raw: str) -> str:
     return text.strip()
 
 
+# 返事の頭が、道具の呼び出しの JSON（``` の囲みつきも含む）。読めなかったときに、答えの文と区別するのに使う
+_CALL_SHAPE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"name"\s*:')
+
+
 def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
     """返答からツール呼び出しを取り出す。無ければ (本文, None)。
 
@@ -499,6 +539,10 @@ def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
     return before, ToolCall(id=f"call_{abs(hash(m.group(1))) % 10**8}", name=name, arguments=dict(args))
 
 
+class _NoRoom(Exception):
+    """答えを書く余りが文脈に無い。"""
+
+
 class BuiltinProvider:
     """アプリ内で llama.cpp を動かす。履歴は OpenAI 形式の dict。"""
 
@@ -527,15 +571,23 @@ class BuiltinProvider:
             raise ProviderError(f"モデルがまだダウンロードされていません: {self.model_id}。「設定」から取得してください。")
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
         _touch()
+        ctx = _context_of(engine, self.n_ctx)
         messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
         on_delta = getattr(self, "on_delta", None)
+        finish = None
         try:
             with _ENGINE_LOCK:
+                # 答えを書く余りを先に数える。余りが無いまま生成させると、llama.cpp は残りの数字句だけを書いて黙って切り、
+                # 切れた道具の呼び出しが答えとして残る（Windows の実走で、答えが read_file の JSON の途中で終わった）
+                asked = _count_tokens(engine, "\n".join(str(m.get("content") or "") for m in messages)) + PER_MESSAGE_TOKENS * len(messages)
+                if asked + MIN_ANSWER_TOKENS > ctx:
+                    raise _NoRoom
                 if on_delta is None:
                     resp = engine.create_chat_completion(
                         messages=messages, temperature=temperature, max_tokens=self.max_tokens, repeat_penalty=1.15,
                         stop=["</tool_call>", "<tool_result", "\n<tool_call>"],
                     )
+                    finish = ((resp.get("choices") or [{}])[0] or {}).get("finish_reason")
                 else:
                     # 生成中の文字を流す。使い終わるまで _ENGINE_LOCK を持つ（llama.cpp は同時に1つ）
                     parts: list[str] = []
@@ -544,10 +596,12 @@ class BuiltinProvider:
                         messages=messages, temperature=temperature, max_tokens=self.max_tokens, repeat_penalty=1.15,
                         stop=["</tool_call>", "<tool_result", "\n<tool_call>"], stream=True,
                     ):
-                        delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                        choice = (chunk.get("choices") or [{}])[0] or {}
+                        delta = (choice.get("delta") or {}).get("content") or ""
                         if delta:
                             parts.append(delta)
                             on_delta(delta)
+                        finish = choice.get("finish_reason") or finish
                         if chunk.get("usage"):
                             usage_seen = chunk["usage"]
                     text_out = "".join(parts)
@@ -558,24 +612,44 @@ class BuiltinProvider:
                             "completion_tokens": _count_tokens(engine, text_out),
                         }
                     resp = {"choices": [{"message": {"content": text_out}}], "usage": usage_seen}
+        except _NoRoom:
+            raise ProviderError(self._context_text(ctx), "context_too_long") from None
         except Exception as exc:
             msg = str(exc)
             if "exceed" in msg or "context" in msg.lower():
-                raise ProviderError(f"コンテキスト長（{self.n_ctx}）を超えました。設定でコンテキスト長を増やすか、ターン数を減らしてください。") from exc
+                raise ProviderError(self._context_text(ctx), "context_too_long") from exc
             raise ProviderError(f"内蔵エンジンのエラー: {exc}") from exc
 
         raw = (resp["choices"][0]["message"].get("content") or "")
-        return self._turn_from(raw, resp.get("usage") or {}, tools)
+        usage = resp.get("usage") or {}
+        cut = False
+        if finish == "length":
+            # length は、出力の上限まで書いたか、文脈の端に当たったかのどちらか。llama.cpp は出力の上限を文脈の残りに縮めるので、
+            # 上限より手前で切れていれば、文脈の端。どちらの返事も途中で切れているので、答えにも道具の呼び出しにもしない
+            written = int(usage.get("completion_tokens", 0))
+            if written + max(8, self.max_tokens // 50) < self.max_tokens:  # 字句の数え直しのずれを見込む
+                raise ProviderError(self._context_text(ctx), "context_too_long")
+            cut = True
+        return self._turn_from(raw, usage, tools, cut)
 
-    def _turn_from(self, raw: str, usage: dict[str, Any], tools: list[Any]) -> Turn:
+    def _context_text(self, ctx: int) -> str:
+        if ctx < self.n_ctx:
+            return (f"コンテキスト長（{ctx}）を超えました。メモリが足りないので、設定の {self.n_ctx} から {ctx} に縮めて動かしています。"
+                    "ほかのアプリを閉じてメモリを空けるか、小さいモデルを選んでください。")
+        return f"コンテキスト長（{ctx}）を超えました。設定でコンテキスト長を増やすか、ターン数を減らしてください。"
+
+    def _turn_from(self, raw: str, usage: dict[str, Any], tools: list[Any], cut: bool = False) -> Turn:
         if tools:
             text, call = parse_tool_call(raw)
+            malformed = call is None and bool(_CALL_SHAPE.match(raw))
         else:
             # 道具を渡していないのに道具の形を書いたら、それは答えではないので文だけを残す（上限で答えを書かせる 1 回）
-            text, call = strip_tool_shapes(raw), None
+            text, call, malformed = strip_tool_shapes(raw), None, False
         return Turn(
             text=text,
             tool_calls=[call] if call else [],
             assistant_message={"role": "assistant", "content": raw.strip() + ("</tool_call>" if call and "</tool_call>" not in raw else "")},
             usage={"input": int(usage.get("prompt_tokens", 0)), "output": int(usage.get("completion_tokens", 0))},
+            cut=cut and call is None,
+            malformed=malformed,
         )

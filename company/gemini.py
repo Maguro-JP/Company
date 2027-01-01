@@ -122,6 +122,7 @@ class GeminiProvider:
             tool_calls=calls,
             assistant_message={"role": "model", "parts": parts or [{"text": ""}]},
             usage={"input": int(usage.get("promptTokenCount", 0)), "output": int(usage.get("candidatesTokenCount", 0))},
+            cut=candidates[0].get("finishReason") == "MAX_TOKENS",  # 出力の上限で途中で切れた返事は、答えにしない
         )
 
 

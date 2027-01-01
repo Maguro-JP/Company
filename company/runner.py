@@ -6,6 +6,7 @@ UI（server.py）とCLI（run.py）の両方がここを使う。
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import threading
 import uuid
@@ -378,18 +379,96 @@ def _task_for(role: str, shared: str, instruction: str | None) -> str:
     return f"{shared}\n\n{base}"
 
 
-def result_chars_for(settings: dict[str, Any]) -> int:
+def context_for(settings: dict[str, Any]) -> int:
+    """その設定で、実際に使う文脈の長さ。内蔵エンジンは、メモリが足りないと設定の値より縮めて読み込む。
+    文の長さを設定の値で決めると、縮んだ機械で、2 回目の道具の結果が入りきらなくなる。"""
+    ctx = int(settings.get("context", 8192) or 8192)
+    if settings.get("provider") != "builtin":
+        return ctx
+    from . import local_llm  # noqa: PLC0415
+    try:
+        layers = int(settings.get("gpu_layers", -1))
+    except (TypeError, ValueError):  # 設定の値が壊れている。理由は、このあとの相手を作る所が画面に出す
+        return ctx
+    return local_llm.planned_context(str(settings.get("model") or ""), ctx, layers)
+
+
+def result_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
     """道具の結果 1 つの上限の文字数。内蔵エンジンはコンテキストが小さいので、その 3 割（1 トークン ≒ 2 文字）に収める。
     クラウドの模型は大きいので切らない。"""
     if settings.get("provider") != "builtin":
         return 0
-    ctx = int(settings.get("context", 8192) or 8192)
+    ctx = context_for(settings) if ctx is None else ctx
     return max(1200, int(ctx * 0.3) * 2)
 
 
-def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: bool) -> str:
+def notes_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """文脈がいっぱいになったときに渡し直す、道具の結果の控えの上限の文字数（値は推測）。
+    内蔵エンジンの 4096 では、4,000 文字の控えだけで文脈が埋まり、答えを書く余りが無くなる。"""
+    if settings.get("provider") != "builtin":
+        return 4000
+    ctx = context_for(settings) if ctx is None else ctx
+    return 1200 if ctx <= 4096 else 4000
+
+
+def decisions_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """直近の意思決定記録に使う文字数の上限（値は推測）。内蔵エンジンは、文脈の 1 割ほどに収める。"""
+    if settings.get("provider") != "builtin":
+        return context_builder.DECISIONS_CHARS
+    ctx = context_for(settings) if ctx is None else ctx
+    return 900 if ctx <= 4096 else 2400 if ctx <= 8192 else 6000
+
+
+def _partner_tool_order(extra: dict[str, Any], hint: str) -> list[str]:
+    """相手の道具を、渡す順に並べる。指示に名前の出た相手と道具を先にし、残りは相手ごとに 1 つずつ回す
+    （先に登録された相手の道具だけで上限が埋まって、ほかの相手の道具が 1 つも渡らない、を避ける）。"""
+    low = hint.lower()
+
+    def mentioned(name: str) -> bool:
+        partner, _, bare = name.partition("__")
+        label = extra[name][0].description.partition("]")[0].lstrip("[").strip().lower()  # 説明の頭の [相手の名前]
+        return any(word and word in low for word in (partner.lower(), label, bare.lower()))
+
+    first = [name for name in extra if low and mentioned(name)]
+    seen = set(first)
+    groups: dict[str, list[str]] = {}
+    for name in extra:
+        if name not in seen:
+            groups.setdefault(name.partition("__")[0], []).append(name)
+    rest = [name for row in itertools.zip_longest(*groups.values()) for name in row if name]
+    return first + rest
+
+
+def tools_for(settings: dict[str, Any], can_write: bool, autonomy: dict[str, Any],
+              ctx: int | None = None, hint: str = "") -> tuple[dict[str, Any], int]:
+    """役職に渡す道具と、渡さなかった数。hint は、オーナーの指示の文（名前の出た相手の道具を先に渡す）。
+
+    内蔵エンジンは、道具の一覧を指示の文に書く。つないだ相手のツールの道具が多いと、一覧だけで文脈が埋まって、
+    最初の呼び出しから入りきらなくなる。会社の道具は全部渡し、相手の道具は、一覧の文字数が上限に収まる分だけ渡す。
+    上限は文脈の 4 分の 1（4096 では 15%）で、1 トークン ≒ 2 文字で数える（値は推測）。"""
+    core = toolkit.toolset(can_write, autonomy)
+    extra = partners.toolset()
+    if settings.get("provider") != "builtin" or not extra:
+        return {**core, **extra}, 0
+    from . import local_llm  # noqa: PLC0415
+    ctx = context_for(settings) if ctx is None else ctx
+    budget = int(ctx * (0.15 if ctx <= 4096 else 0.25)) * 2
+    used = len(local_llm.tool_instructions([spec for spec, _ in core.values()]))
+    out, dropped = dict(core), 0
+    for name in _partner_tool_order(extra, hint):
+        spec, fn = extra[name]
+        cost = len(local_llm.tool_line(spec)) + 1
+        if used + cost > budget:
+            dropped += 1
+            continue
+        out[name] = (spec, fn)
+        used += cost
+    return out, dropped
+
+
+def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: bool, ctx: int | None = None) -> str:
     """役職の system。オーナーの指示があるときは、その旨を一番先に置く（役職の定義より上）。"""
-    ctx = int(settings.get("context", 8192) or 8192)
+    ctx = context_for(settings) if ctx is None else ctx
     head = ("オーナーの指示が最優先です。役職の定義や会社の現状より、この後の「オーナーの指示」を優先し、指示に無いことはしないでください。\n\n"
             if instructed else "")
     return f"{head}{workstyle.build(max_chars=workstyle.budget_for(ctx))}\n\n{agent_instructions}"
@@ -401,8 +480,10 @@ def run_role(
 ) -> LoopResult | None:
     agent = load_agent(role)
     settings = settings_for_role(settings, role)
+    ctx = context_for(settings)  # 1 回だけ数える（内蔵エンジンの見込みは、GPU の空きを調べるので軽くない）
     # 指示があるときは全文の文脈を渡さない。1.5B の模型が「参考」の全文を答えに書き写した（Windows の実走 run 34）
-    shared = context_builder.brief(config) if instruction else context_builder.build(config, cadence)
+    shared = (context_builder.brief(config) if instruction
+              else context_builder.build(config, cadence, decisions_chars_for(settings, ctx)))
     can_write = role in WRITER_ROLES and bool(config.autonomy.get("write_code", True))
 
     run.emit({"type": "role_start", "role": role, "title": agent.title,
@@ -413,18 +494,23 @@ def run_role(
         run.emit({"type": "error", "role": role, "text": str(exc)})
         return None
 
+    tools, dropped = tools_for(settings, can_write, config.autonomy, ctx, instruction or "")
+    if dropped:
+        run.emit({"type": "status", "role": role,
+                  "text": f"つないだツールの道具 {dropped} 件は、文脈に入りきらないので渡していません（設定でコンテキスト長を増やすか、クラウドの AI を選ぶと使えます）"})
     result = run_loop(
         provider=provider,
-        system=_system_for(agent.instructions, settings, bool(instruction)),
+        system=_system_for(agent.instructions, settings, bool(instruction), ctx),
         task=_task_for(role, shared, instruction),
-        tools={**toolkit.toolset(can_write, config.autonomy), **partners.toolset()},
+        tools=tools,
         emit=run.emit,
         max_turns=int(settings.get("max_turns", 60)),
         temperature=float(settings.get("temperature", 0.2)),
         stop=run.stop,
         role=role,
         max_total_tokens=int(settings.get("max_tokens_per_run", 0) or 0),
-        result_chars=result_chars_for(settings),
+        result_chars=result_chars_for(settings, ctx),
+        notes_chars=notes_chars_for(settings, ctx),
     )
     run.emit({"type": "role_end", "role": role, "turns": result.turns,
               "tool_calls": result.tool_calls, "usage": result.usage, "reason": result.stopped_reason})
