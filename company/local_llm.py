@@ -67,7 +67,9 @@ CATALOG: list[dict[str, Any]] = [
 ]
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|$)", re.DOTALL)
-JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+# ``` の囲みの始まり。小さいモデルは、囲みに付ける言語の名前を json に限らない（3B の実走では、道具の呼び出しに yaml と付けた）
+_FENCE = r"```[A-Za-z0-9_+.#-]*"
+JSON_BLOCK_RE = re.compile(_FENCE + r"\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 # --------------------------------------------------------------------------- #
@@ -425,6 +427,12 @@ def tool_instructions(tools: list[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
+# 仕事の文の最後に足す一言。小さいモデルは、道具の使い方を system に書いただけでは、計画や手順の文を答えにして、
+# 道具を 1 回も呼ばない（3B の実走で、作る役職も読む指示の役職も 3 回中 0 回。足すと 3 回中 3 回）。文は推測で決めた
+FIRST_CALL_NOTE = ("\n\nまず、道具を 1 つだけ呼んでください。計画や手順は書かず、"
+                   '<tool_call>{"name": "道具の名前", "arguments": {…}}</tool_call> の形だけを返してください。')
+
+
 def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
     """start 以降の最初の { から、括弧の釣り合う } までを返す（文字列の中の括弧は数えない）。"""
     i = text.find("{", start)
@@ -454,11 +462,11 @@ def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
     return None
 
 
-_TOOL_BLOCK = re.compile(r"```(?:json)?\s*\{[^`]*?\"name\"\s*:[^`]*?\"arguments\"\s*:[^`]*?\}\s*```", re.S)
+_TOOL_BLOCK = re.compile(_FENCE + r"\s*\{[^`]*?\"name\"\s*:[^`]*?\"arguments\"\s*:[^`]*?\}\s*```", re.S)
 
 
 def strip_tool_shapes(raw: str) -> str:
-    """道具を渡していない回の返事から、道具の呼び出しの形（タグ、```json の塊、裸の JSON）を落として文だけを残す。
+    """道具を渡していない回の返事から、道具の呼び出しの形（タグ、``` の囲みの塊、裸の JSON）を落として文だけを残す。
     落とさないと、作業の結果に道具の JSON がそのまま載る。"""
     text = raw.replace("<tool_call>", "").replace("</tool_call>", "")
     text = _TOOL_BLOCK.sub("", text)
@@ -481,10 +489,10 @@ def strip_tool_shapes(raw: str) -> str:
 
 
 # 返事の頭が、道具の呼び出しの JSON（``` の囲みつきも含む）。読めなかったときに、答えの文と区別するのに使う
-_CALL_SHAPE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"name"\s*:')
+_CALL_SHAPE = re.compile(r"\s*(?:" + _FENCE + r'\s*)?\{\s*"name"\s*:')
 
 
-_FENCE_EDGES = re.compile(r"\A\s*```(?:json)?\s*|\s*```\s*\Z")
+_FENCE_EDGES = re.compile(r"\A\s*" + _FENCE + r"\s*|\s*```\s*\Z")
 
 
 def _is_call(data: Any, tagged: bool, known: Collection[str] | None) -> bool:
@@ -628,6 +636,18 @@ def fit_messages(engine, messages: list[dict], ctx: int, room: int) -> tuple[lis
     return fitted, total
 
 
+def with_first_call_note(history: list[dict]) -> list[dict]:
+    """仕事の文（最初の、道具の結果ではないユーザーの発話）の最後に、道具を呼ぶ一言を足した並びを返す。元の履歴は書き換えない。
+
+    履歴に残さないので、画面と記録には出ない。毎回同じ場所に足すので、2 回目からも先頭からの一致は崩れない
+    （fit_messages が縮めるのは道具の結果だけで、仕事の文は切らない）。"""
+    for i, message in enumerate(history):
+        if message.get("role") == "user" and not _is_result(message):
+            noted = {**message, "content": str(message.get("content") or "") + FIRST_CALL_NOTE}
+            return [*history[:i], noted, *history[i + 1:]]
+    return history
+
+
 class _NoRoom(Exception):
     """答えを書く余りが文脈に無い。"""
 
@@ -661,7 +681,7 @@ class BuiltinProvider:
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
         _touch()
         ctx = _context_of(engine, self.n_ctx)
-        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
+        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *(with_first_call_note(history) if tools else history)]
         on_delta = getattr(self, "on_delta", None)
         finish = None
         roomy = False

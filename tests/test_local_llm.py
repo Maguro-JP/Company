@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from company import local_llm, tools as toolkit  # noqa: E402
 from company.loop import run_loop  # noqa: E402
-from company.providers import ToolSpec  # noqa: E402
+from company.providers import ToolCall, ToolSpec  # noqa: E402
 from tests.test_context_room import EngineCase  # noqa: E402
 
 TINY = local_llm.MODELS_DIR / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
@@ -143,6 +143,47 @@ class StreamingTest(unittest.TestCase):
         self.assertIn("delta", kinds)
         self.assertLess(kinds.index("delta"), kinds.index("text"))
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), "終わりました")
+
+
+class FirstCallNoteTest(unittest.TestCase):
+    """道具を渡す回は、仕事の文の最後に「まず道具を 1 つ呼ぶ」の一言を足して、エンジンに渡す。
+    3B は、道具の使い方を system に書いただけでは、計画や手順の文を答えにして、道具を 1 回も呼ばなかった（本物のモデルの実走）。"""
+
+    setUp, tearDown, _provider = StreamingTest.setUp, StreamingTest.tearDown, StreamingTest._provider
+    SPEC = ToolSpec("read_file", "ファイルを読む", {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]})
+
+    def _sent(self, history, tools):
+        p, engine = self._provider("はい")
+        before = [dict(m) for m in history]
+        p.complete("system", history, tools, 0.2)
+        self.assertEqual(history, before, "渡した履歴は書き換えない（画面と記録には、足した一言を出さない）")
+        return p, engine.calls[0]["messages"]
+
+    def test_note_is_added_to_the_end_of_the_task_when_tools_are_given(self):
+        _, sent = self._sent([{"role": "user", "content": "README を読んで 2 行で答えて"}], [self.SPEC])
+        self.assertEqual([m["role"] for m in sent], ["system", "user"])
+        self.assertEqual(sent[1]["content"], "README を読んで 2 行で答えて" + local_llm.FIRST_CALL_NOTE)
+        self.assertIn("<tool_call>", local_llm.FIRST_CALL_NOTE)
+        self.assertNotIn(local_llm.FIRST_CALL_NOTE.strip(), sent[0]["content"])
+
+    def test_note_stays_on_the_task_in_later_turns_and_is_not_added_to_results(self):
+        """2 回目からも同じ場所に足す（先頭からの一致を崩さない）。道具の結果と、やり直しの一言には足さない。"""
+        p = local_llm.BuiltinProvider.__new__(local_llm.BuiltinProvider)
+        call = ToolCall(id="c1", name="read_file", arguments={"path": "README.md"})
+        history = [
+            {"role": "user", "content": "仕事の文"},
+            {"role": "assistant", "content": '<tool_call>{"name": "read_file", "arguments": {"path": "README.md"}}</tool_call>'},
+            *p.tool_results([(call, "中身")]),
+            {"role": "user", "content": "短く書き直してください"},
+        ]
+        _, sent = self._sent(history, [self.SPEC])
+        self.assertEqual(sent[1]["content"], "仕事の文" + local_llm.FIRST_CALL_NOTE)
+        self.assertEqual([m["content"] for m in sent[2:]], [m["content"] for m in history[1:]])
+
+    def test_no_note_without_tools(self):
+        """道具を渡さない回（上限で答えを書かせる 1 回）には足さない。"""
+        _, sent = self._sent([{"role": "user", "content": "仕事の文"}], [])
+        self.assertEqual(sent[1]["content"], "仕事の文")
 
 
 class CatalogTest(unittest.TestCase):
@@ -280,6 +321,33 @@ class CallShapesTest(unittest.TestCase):
         self.assertIsNotNone(call)
         self.assertEqual(call.arguments, {"path": "a.md"})
 
+    def test_call_in_a_fence_with_another_language_name_is_read(self):
+        """3B は、道具の呼び出しを ```yaml の囲みに入れて返した（本物のモデルの実走）。囲みの言語の名前で読み落とさない。"""
+        fence = "`" * 3
+        body = '{"name": "read_file", "arguments": {"path": "product/README.md"}}'
+        for tag in ("yaml", "xml", "tool_call", "JSON", "c++"):
+            for raw in (f"{fence}{tag}\n{body}\n{fence}", f"{fence}{tag}\n{body}\n", f"まず読みます。\n{fence}{tag}\n{body}\n{fence}"):
+                text, call = local_llm.parse_tool_call(raw, self.KNOWN)
+                self.assertIsNotNone(call, raw)
+                self.assertEqual((call.name, call.arguments), ("read_file", {"path": "product/README.md"}))
+                self.assertNotIn(fence, text)
+
+    def test_other_json_in_a_fence_with_another_language_name_stays_an_answer(self):
+        """答えに載った囲みの JSON（呼び出しではない物）は、言語の名前が何でも、道具の呼び出しにも、読めなかった呼び出しにもしない。"""
+        fence = "`" * 3
+        answer = f'{fence}yaml\n{{"name": "app", "version": "1.0.0"}}\n{fence}\nこれが設定です。'
+        text, call = local_llm.parse_tool_call(answer, self.KNOWN)
+        self.assertIsNone(call)
+        self.assertEqual(text, answer)
+        self.assertFalse(local_llm.broken_call(answer, self.KNOWN))
+
+    def test_cut_call_in_a_fence_with_another_language_name_is_a_broken_call(self):
+        """途中で切れた呼び出しは、囲みの言語の名前が何でも、答えにせずに言い直させる。"""
+        fence = "`" * 3
+        cut = f'{fence}yaml\n{{"name": "write_file", "arguments": {{"path": "a.txt", "content": "abc'
+        self.assertEqual(local_llm.parse_tool_call(cut, self.KNOWN)[1], None)
+        self.assertTrue(local_llm.broken_call(cut, self.KNOWN))
+
     def test_json_answer_is_not_marked_as_a_broken_call(self):
         """答えが JSON の塊で始まっていても、読めなかった道具の呼び出しとして言い直させない。"""
         p = local_llm.BuiltinProvider.__new__(local_llm.BuiltinProvider)
@@ -388,4 +456,10 @@ class StripToolShapesTest(unittest.TestCase):
         self.assertNotIn('"arguments"', out)
         self.assertIn("会社の名前は Company です。", out)
         self.assertIn('{"a": 1}', out)
+
+    def test_drops_a_call_in_a_fence_with_another_language_name(self):
+        """囲みの言語の名前が json でなくても、囲みごと落とす（囲みの印だけが答えに残らない）。"""
+        fence = "`" * 3
+        raw = f'{fence}yaml\n{{"name": "read_file", "arguments": {{"path": "x"}}}}\n{fence}\n答えです。'
+        self.assertEqual(local_llm.strip_tool_shapes(raw), "答えです。")
 
