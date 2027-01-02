@@ -69,6 +69,25 @@ class SavedKeyTest(unittest.TestCase):
         runner.save_settings({"provider": "openai", "api_key": runner.KEPT})
         self.assertEqual(runner.load_settings()["api_key"], "sk-OPENAI")
 
+    def test_saving_on_the_screen_keeps_what_the_screen_does_not_send_for_a_role(self):
+        """画面は、役職ごとのサービスとモデルだけを送る。API から入れた鍵と上限が、画面の保存で消えた（B-048）。"""
+        mine = {"provider": "groq", "model": "a", "api_key": "gsk-ROLE", "max_turns": 9}
+        runner.save_settings({"provider": "openai", "roles": {"cto": mine, "cmo": {"temperature": 0.7}}})
+        runner.save_settings({"roles": {"cto": {"provider": "groq", "model": "b"}}})
+        self.assertEqual(runner.load_settings()["roles"], {"cto": {**mine, "model": "b"}, "cmo": {"temperature": 0.7}})
+        runner.save_settings({"roles": {"cto": {"provider": "openai", "model": "b"}}})   # 別のサービスに、前の鍵を送らない
+        self.assertEqual(runner.load_settings()["roles"]["cto"], {"provider": "openai", "model": "b", "max_turns": 9})
+        runner.save_settings({"roles": {}})   # 画面で「全体に従う」に戻した
+        self.assertEqual(runner.load_settings()["roles"], {"cmo": {"temperature": 0.7}})
+
+    def test_a_key_with_the_mask_in_it_is_refused(self):
+        runner.save_settings({"provider": "openai", "api_key": "sk-OPENAI"})
+        for patch in ({"api_key": runner.KEPT + "x"}, {"roles": {"cto": {"provider": "openai", "api_key": "sk" + runner.KEPT}}}):
+            got = self.client.post("/api/settings", json=patch)
+            self.assertEqual(got.status_code, 400, got.text)
+            self.assertIn("伏せ字", got.json()["detail"])
+        self.assertEqual(runner.load_settings()["api_key"], "sk-OPENAI")
+
     def test_the_screen_switching_with_an_empty_key_field_gets_the_remembered_key(self):
         """画面は、サービスを替えると鍵の欄を空にして保存する。前にそのサービス用に入れた鍵は、入れ直させない。"""
         runner.save_settings({"provider": "openai", "api_key": "sk-OPENAI"})

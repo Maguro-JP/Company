@@ -19,7 +19,7 @@ function setup(fetch) {
   const notices = [];
   let refresh = 0;
   vm.runInNewContext(handler[0], {
-    $: (key) => fields[key], fetch,
+    $: (key) => fields[key], ask: fetch,
     toast: (msg) => notices.push(msg), loadTasks: () => { refresh++; },
   });
   return { input, night, notices, refreshes: () => refresh, submit: () => submitted({ preventDefault() {} }) };
@@ -41,4 +41,15 @@ test("success clears the form and refreshes the list", async () => {
   assert.equal(state.night.checked, false);
   assert.deepEqual(state.notices, []);
   assert.equal(state.refreshes(), 1);
+});
+
+test("pressing again while waiting does not add the task twice", async () => {
+  let answer, sent = 0;
+  const state = setup(() => { sent++; return new Promise((done) => { answer = done; }); });
+  const first = state.submit();
+  await state.submit();
+  assert.equal(sent, 1);
+  answer({ ok: true, json: async () => ({ id: "new" }) });
+  await first;
+  assert.equal(state.input.readOnly, false);
 });

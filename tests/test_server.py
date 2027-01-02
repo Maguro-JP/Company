@@ -10,6 +10,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -33,6 +34,37 @@ class ServerTest(unittest.TestCase):
 
     def tearDown(self):
         toolkit.ROOT, runner.SETTINGS_PATH, config_module.RUNS_PATH = self._root, self._settings, self._runs
+
+    def test_arguments_of_the_wrong_type_are_answered_in_words(self):
+        """型の違う引数に、理由の無い Internal Server Error を返さない。直せる値は直して通す（B-048）。"""
+        def call(name, args):
+            got = self.client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+            self.assertEqual(got.status_code, 200, got.text)
+            return got.json()
+
+        with mock.patch.object(server.controls.tasks, "add", lambda title, *a, **k: {"title": title, **k}):
+            done = json.loads(call("task_add", {"title": 5, "note": None, "priority": "3", "night": "false"})["result"]["content"][0]["text"])
+            self.assertEqual((done["title"], done["priority"], done["night"]), ("5", 3, False))
+            for args, key in (({"title": "x", "priority": "急ぎ"}, "priority"), ({"title": ["x"]}, "title"), ({"title": "x", "night": "夜"}, "night")):
+                got = call("task_add", args)["result"]
+                self.assertTrue(got["isError"])
+                self.assertIn(key, got["content"][0]["text"])
+        self.assertIn("run_id", call("get_run", {"run_id": ["a"]})["result"]["content"][0]["text"])
+        self.assertEqual(call(5, {})["error"]["code"], -32602)
+        self.assertEqual(self.client.post("/mcp", content=b"\xff\xfe").status_code, 400)
+        self.assertEqual(self.client.get("/api/files/a%00b").status_code, 400)
+        self.assertEqual(self.client.post("/api/voice/listen", json={"seconds": "x"}).status_code, 400)
+
+    def test_an_unexpected_failure_is_answered_in_words(self):
+        quiet = TestClient(server.app, raise_server_exceptions=False)
+        with mock.patch.object(server.controls, "dispatch", side_effect=OSError("ディスクが一杯")), self.assertLogs("company.mcp_http", "ERROR"):
+            got = quiet.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "task_list"}}).json()
+        self.assertEqual((got["id"], got["error"]["code"]), (7, -32603))
+        self.assertIn("ディスクが一杯", got["error"]["message"])
+        with mock.patch.object(server.runner, "list_roles", side_effect=OSError("x")):
+            got = quiet.get("/api/state")
+        self.assertEqual(got.status_code, 500)
+        self.assertIn("会社の中で失敗しました", got.json()["detail"])
 
     def test_state_lists_roles_and_cadences(self):
         s = self.client.get("/api/state").json()

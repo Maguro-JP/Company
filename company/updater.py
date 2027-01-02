@@ -11,13 +11,12 @@ import hashlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths
+from . import net, paths
 
 REPO = "maguro-jp/company"
 log = logging.getLogger(__name__)
@@ -61,7 +60,7 @@ def check(url: str = URL, timeout: float = 8.0, quiet: bool = True) -> dict[str,
     quiet=False なら、確かめられないときは例外のまま返す（押したのに「最新です」と出さない）。"""
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "Company"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with net.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
     except Exception:
         if not quiet:
@@ -90,7 +89,7 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
     LAST_DOWNLOAD.update(path=None, verified=False)
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "Company"})
-    with urllib.request.urlopen(req, timeout=60) as r, part.open("wb") as fh:
+    with net.urlopen(req, timeout=60) as r, part.open("wb") as fh:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
         while True:
@@ -102,6 +101,9 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
             done += len(chunk)
             if on_progress:
                 on_progress(done, total)
+    if total and done < total:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"途中で切れました（{done}/{total} バイト）。もう一度押してください")
     if check_it:
         got = h.hexdigest()
         if got != want.strip().lower():
@@ -115,8 +117,19 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
     return dest
 
 
-def launch(setup: Path) -> None:
-    """取った Setup.exe を起こす。入れるのは Setup.exe の案内に沿ってユーザーが進める。Windows でだけ動く。"""
+UAC_REFUSED = 1223   # ERROR_CANCELLED。管理者の確認で「いいえ」を押した
+
+
+def launch(setup: Path) -> bool:
+    """取った Setup.exe を起こす。入れるのは Setup.exe の案内に沿ってユーザーが進める。Windows でだけ動く。
+    管理者の確認で「いいえ」を押したときは False。Setup.exe は管理者の権限が要るので、その確認を出せる
+    os.startfile で起こす（subprocess では、確認が出ずに、権限が足りないという失敗になる）。"""
     if sys.platform != "win32":
         raise RuntimeError("Setup.exe は Windows でだけ実行できます")
-    subprocess.Popen([str(setup)], close_fds=True)
+    try:
+        os.startfile(str(setup))  # type: ignore[attr-defined]
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == UAC_REFUSED:
+            return False
+        raise
+    return True

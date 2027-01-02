@@ -13,7 +13,7 @@ Python などをほかに入れる必要はありません。アプリは、ユ�
 | 置き場 | 入っている物 | 更新のとき |
 |---|---|---|
 | `C:\Program Files\Company\` | プログラム（company、ui、同梱の Python、app.py） | 丸ごと置き換える |
-| `C:\ProgramData\Company\` | 作業場。company.yaml、agents、product、docs、data（記録・設定）。AI がここを書き換え、git の履歴を持つ | 残す。新しい版で増えた物だけ足す |
+| `C:\ProgramData\Company\` | 作業場。company.yaml、agents、product、docs、data（記録・設定）。AI がここを書き換え、git の履歴を持つ | 残す。配ったままで手の入っていないファイルは新しい版に替え、書き換えたファイルはそのまま残す |
 | `C:\LLM\gguf\` | 言葉の模型。AdaptiveAIStudio、CharacterDesigner と共有 | 残す。アンインストールでも消さない |
 
 環境変数 `COMPANY_HOME` で作業場を、`LLM_HOME` で模型の置き場を移せます。

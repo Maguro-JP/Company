@@ -20,7 +20,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -30,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .proc import hidden
+from .proc import POLL_SEC, hidden, kill_tree, stop_requested
 from . import net, paths
 from .config import ROOT
 from .providers import ToolSpec
@@ -259,7 +258,16 @@ def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(v, dict)}
 
 
+REGISTER_ERROR = {"text": ""}   # 起動のときに登録簿へ書けなかった理由。画面の「連携しているツール」に出す
+
+
 def register_self(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    out = _register(entry, path)
+    REGISTER_ERROR["text"] = out.get("error", "")
+    return out
+
+
+def _register(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
     """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。
     登録簿が読めないときは書かずに理由を返す。上書きすると、ほかのツールの登録が全部消える。"""
     path = path or registry_path()
@@ -339,7 +347,7 @@ def get(partner_id: str) -> dict[str, Any] | None:
 
 def _http_get(url: str, timeout: float = PROBE_TIMEOUT) -> tuple[int, str]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with net.urlopen(req, timeout=timeout) as resp:
         # 全部は読まない。送り続けて終わらない口だと、生きているかを見るだけで戻らなくなる
         return resp.status, resp.read1(65536).decode("utf-8", errors="replace")
 
@@ -357,14 +365,20 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
     files = partner.get("files")
     mcp = partner.get("mcp")
     if web and web.get("base_url"):
-        url = str(web["base_url"]).rstrip("/") + str(web.get("probe") or "/")
+        path = str(web.get("probe") or "/")
+        url = str(web["base_url"]).rstrip("/") + path
+        # 同じ番号の口で、別のアプリが動いていることがある（NetVision と IDEAMAN はどちらも 8000）。
+        # 相手に在るはずの口が無い（404）か、API の口なのに画面の HTML が返る（画面も配るアプリは、知らないパスに 200 で返す）なら、相手ではない
+        other = f"つながりません（{url}）: この番号の口では、別のアプリが動いています"
         try:
-            status, _ = _http_get(url)
-            out["alive"] = status < 500
-            out["detail"] = f"HTTP {status} {url}"
+            status, body = _http_get(url)
+            mine = not (path.startswith("/api/") and body.lstrip("\ufeff \t\r\n").startswith("<"))
+            out["alive"] = mine and status < 500
+            out["detail"] = f"HTTP {status} {url}" if mine else other
         except urllib.error.HTTPError as exc:
-            out["alive"] = exc.code < 500
-            out["detail"] = f"HTTP {exc.code} {url}"
+            mine = path == "/" or exc.code != 404
+            out["alive"] = mine and exc.code < 500
+            out["detail"] = f"HTTP {exc.code} {url}" if mine else other
         except (urllib.error.URLError, OSError) as exc:
             out["detail"] = f"つながりません（{url}）: {getattr(exc, 'reason', exc)}。起動しているか確かめてください"
         except (http.client.HTTPException, ValueError) as exc:
@@ -411,20 +425,8 @@ class PartnerTimeout(PartnerError):
     """相手が上限の時間まで黙っていた。"""
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """起こした処理を、その子ごと止める。.bat やシェルで包んだ相手は、包みだけ止めても中身が
-    パイプを握ったまま残り、読み取りが終わらない。"""
-    if sys.platform == "win32":
-        try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, **hidden())
-        except (OSError, subprocess.TimeoutExpired):
-            pass  # 下の kill で、少なくとも起こした処理は止める
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # start_new_session で起こしているので、組の番号は pid と同じ
-        except OSError:
-            pass  # もう終わっている
-    proc.kill()
+class PartnerStopped(PartnerTimeout):
+    """相手を待つ間に「止める」が押された。相手の終わりを待たないのは、時間切れと同じ。"""
 
 
 class McpClient:
@@ -483,7 +485,7 @@ class McpClient:
             except (OSError, subprocess.TimeoutExpired):
                 force = True
         if force:
-            _kill_tree(proc)
+            kill_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -515,7 +517,11 @@ class McpClient:
         t = threading.Thread(target=work, daemon=True)
         self._readers.append(t)
         t.start()
-        t.join(timeout=max(0.0, seconds))
+        deadline = time.monotonic() + seconds
+        while t.is_alive() and (left := deadline - time.monotonic()) > 0:
+            if stop_requested():
+                raise PartnerStopped(f"MCP の {what} を待つ間に止められました")
+            t.join(timeout=min(POLL_SEC, left))
         if not box:
             raise PartnerTimeout(f"MCP が {what} に答えません（時間切れ）")
         self._readers.remove(t)

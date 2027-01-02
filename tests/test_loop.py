@@ -118,7 +118,7 @@ class LocalLLMLoopTest(unittest.TestCase):
     def test_tools_are_advertised_in_openai_format(self):
         _, llm = self._run([{"text": "何もしない"}])
         names = {t["function"]["name"] for t in llm.requests[0]["tools"]}
-        self.assertEqual(names, {"read_file", "list_files", "run_command", "write_file"})
+        self.assertEqual(names, {"read_file", "list_files", "run_command", "write_file", "edit_file"})
         self.assertEqual(llm.requests[0]["messages"][0]["role"], "system")
 
     def test_read_only_roles_cannot_write(self):
@@ -302,6 +302,66 @@ class FinalAnswerTest(unittest.TestCase):
         self.assertEqual(r.stopped_reason, "max_turns")
         self.assertEqual(r.final_text, "会社は順調です。")
         self.assertTrue(any(e["type"] == "text" for e in events))
+
+
+class RepeatedCallTest(unittest.TestCase):
+    """同じ道具を呼んで同じ結果になることが続いたら、上限まで回さずに答えを書かせる（B-051。3B の実走で、2 つの道具を往復した）。"""
+
+    SPEC = {"name": "x", "description": "", "parameters": {"type": "object", "properties": {}}}
+
+    def run_with(self, names, final=("会社は順調です。",), max_turns=12):
+        from company.loop import run_loop
+        from company.providers import ToolCall, Turn
+        final = list(final)
+
+        class P:
+            asked = []
+
+            def user_message(self, text):
+                return {"role": "user", "content": text}
+
+            def tool_results(self, results):
+                return [{"role": "user", "content": out} for _c, out in results]
+
+            def complete(self, system, history, tools, temperature=0.2):
+                if tools:
+                    i = sum(1 for m in history if m["role"] == "assistant")
+                    name = names[i % len(names)]
+                    return Turn(text="", tool_calls=[ToolCall(id="1", name=name, arguments={})],
+                                assistant_message={"role": "assistant", "content": name})
+                self.asked.append([m["content"] for m in history])
+                return Turn(text=final.pop(0), tool_calls=[], usage={})
+
+        p, self.events = P(), []
+        p.asked = []
+        tools = {n: (self.SPEC, lambda a, n=n: f"{n} の結果") for n in set(names)}
+        return p, run_loop(p, "s", "仕事の文", tools, self.events.append, max_turns=max_turns)
+
+    def test_two_tools_going_back_and_forth_end_with_an_answer(self):
+        _, r = self.run_with(["read_file", "list_files"])
+        self.assertEqual((r.stopped_reason, r.final_text, r.tool_calls), ("done", "会社は順調です。", 5))
+
+    def test_the_last_question_does_not_show_the_calls(self):
+        p, r = self.run_with(["read_file"])
+        self.assertEqual((r.stopped_reason, r.final_text), ("done", "会社は順調です。"))
+        self.assertEqual([len(seen) for seen in p.asked], [1], "自分の呼び出しの並んだ履歴を、まだ渡している")
+        self.assertIn("仕事の文", p.asked[0][0])
+        self.assertEqual(p.asked[0][0].count("read_file の結果"), 1)
+
+    def test_an_unreadable_answer_at_the_turn_limit_is_asked_again(self):
+        p, r = self.run_with(["read_file"], final=["<tool_call>{", "会社は順調です。"], max_turns=2)
+        self.assertEqual((r.stopped_reason, r.final_text), ("max_turns", "会社は順調です。"))
+        self.assertEqual(len(p.asked[1]), 1)
+
+    def test_no_answer_is_an_error(self):
+        _, r = self.run_with(["read_file"], final=["", ""])
+        self.assertEqual(r.stopped_reason, "error")
+        self.assertIn("同じ道具", self.events[-1]["text"])
+
+    def test_waiting_on_a_partner_is_not_a_loop(self):
+        _, r = self.run_with(["aas__status"], max_turns=8)
+        self.assertEqual((r.stopped_reason, r.tool_calls), ("max_turns", 8))
+
 
 class ContextOverflowTest(unittest.TestCase):
     """道具の結果で文脈が溢れたら、途中を落として道具なしで答えをまとめさせる（3B・8192 の実走で起きた）。"""

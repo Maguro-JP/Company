@@ -37,6 +37,13 @@ class CheckUrlTest(unittest.TestCase):
         with self.assertRaises(urllib.error.URLError):
             net.urlopen(urllib.request.Request(Path(f.name).as_uri()), timeout=1)
 
+    def test_every_module_opens_urls_through_here(self):
+        """ほかのモジュールが urllib を直に開くと、形の確かめを抜ける。起動の確かめ（app.py）は、自分の番地だけなので除く。"""
+        company = Path(net.__file__).parent
+        direct = [p.name for p in sorted(company.glob("*.py")) if p.name != "net.py"
+                  and ("request.urlopen(" in p.read_text(encoding="utf-8") or "import urlopen" in p.read_text(encoding="utf-8"))]
+        self.assertEqual(direct, [])
+
 
 if __name__ == "__main__":
     unittest.main()

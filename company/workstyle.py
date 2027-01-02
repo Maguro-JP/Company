@@ -108,7 +108,13 @@ def build(skills_dir: Path = SKILLS_DIR, root: Path = ROOT, max_chars: int = 120
         if not room(block):
             block = "\n".join(f"- {d}" for d in decisions[:8])
             if not room(block):
-                block = ""
+                # 8 件も入らない小さい上限では、上から入るだけ入れる。全部を落とすと、決めたことより下の「失敗の記録」だけが残る
+                kept: list[str] = []
+                for d in decisions[:8]:
+                    if not room(f"- {d}\n"):
+                        break
+                    kept.append(f"- {d}")
+                block = "\n".join(kept)
         if block:
             lines += ["## オーナーが決めたこと", block, ""]
     nexts = lessons_next(skills_dir)

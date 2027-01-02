@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import partners, tasks
+from . import net, partners, tasks
 from .config import DATA_DIR
 
 WATCHES_PATH = DATA_DIR / "watches.json"
@@ -64,8 +64,8 @@ def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
     tmp.replace(path)
 
 
-def listing(path: Path | None = None) -> list[dict[str, Any]]:
-    return _load(path)
+def listing(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    return _load(path, strict=strict)
 
 
 def _clean_url(url: str) -> str:
@@ -136,7 +136,7 @@ def _probe_url(url: str) -> tuple[bool, str]:
     except ValueError as exc:
         return False, str(exc)
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=TIMEOUT) as resp:
+        with net.urlopen(urllib.request.Request(url, method="GET"), timeout=TIMEOUT) as resp:
             return resp.status < 400, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         return False, f"HTTP {exc.code}"

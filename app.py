@@ -164,18 +164,33 @@ def _prepare_workspace() -> None:
         migrate.ensure_workspace(paths.APP_ROOT, workspace)
     if not shutil.which("git"):
         return
+    from company.proc import hidden  # noqa: PLC0415
+    _trust_workspace(workspace)
     if (workspace / ".git").exists():
         _ensure_git_name(workspace)
-        return
-    from company.proc import hidden  # noqa: PLC0415
+        try:
+            first = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=workspace, capture_output=True, timeout=30, **hidden())
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"作業場の git を見られませんでした: {exc!r}", file=sys.stderr)
+            return
+        if first.returncode != 1:   # 1 は「コミットがまだ無い」。前の起動で最初のコミットまで行けなかった作業場は、続きをする
+            return
     try:
         subprocess.run(["git", "init", "-q"], cwd=workspace, check=True, timeout=30, **hidden())
         _ensure_git_name(workspace)
         subprocess.run(["git", "add", "-A"], cwd=workspace, check=True, timeout=120, **hidden())
         subprocess.run(["git", "-c", "user.name=Company", "-c", "user.email=company@localhost",
                         "commit", "-q", "-m", "作業場の初期状態"], cwd=workspace, check=True, timeout=120, **hidden())
-    except (subprocess.SubprocessError, OSError):
-        pass
+    except (subprocess.SubprocessError, OSError) as exc:   # 会社は動く。コミットできない理由は記録に残す
+        print(f"作業場の最初のコミットを作れませんでした: {exc!r}", file=sys.stderr)
+
+
+def _trust_workspace(workspace: Path) -> None:
+    """作業場はインストーラー（管理者）が作るので、持ち主が利用者と違い、git が「dubious ownership」で断ることがある。
+    この会社が起こす git にだけ、環境変数で、この作業場を信じてよいと伝える。利用者の git の設定は書き換えない。"""
+    have = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    os.environ.update({f"GIT_CONFIG_KEY_{have}": "safe.directory", f"GIT_CONFIG_VALUE_{have}": workspace.resolve().as_posix(),
+                       "GIT_CONFIG_COUNT": str(have + 1)})
 
 
 def _ensure_git_name(workspace: Path) -> None:
@@ -193,12 +208,37 @@ def _ensure_git_name(workspace: Path) -> None:
         print(f"作業場の git に名前を入れられませんでした: {exc}", file=sys.stderr)
 
 
+def _has_webview2() -> bool:
+    """Windows で、画面を出す部品（Edge WebView2）があるか。pywebview 自身の判定を読む。Windows でなければ真。"""
+    if sys.platform != "win32":
+        return True
+    try:
+        from webview.platforms import winforms  # noqa: PLC0415
+        return winforms.renderer != "mshtml"
+    except Exception as exc:  # noqa: BLE001  判定できないだけなら止めない。開けなければ、開く所が理由を出す
+        print(f"WebView2 の有無を確かめられません: {exc!r}", file=sys.stderr)
+        return True
+
+
+def _tell(text: str) -> None:
+    """起動を止めずに、オーナーに 1 度だけ伝える（記録と、Windows ではメッセージボックス）。"""
+    print(text, file=sys.stderr)
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        threading.Thread(target=lambda: ctypes.windll.user32.MessageBoxW(None, text, "Company", 0x40), daemon=True).start()
+
+
 def _open_window(url: str) -> bool:
     """アプリのウィンドウで開き、閉じられるまで待つ。pywebview が無ければ False（呼び出し側がブラウザで開く）。"""
     try:
         import webview  # noqa: PLC0415
     except ImportError:
         print("pywebview が無いのでブラウザで開きます（pip install pywebview で窓になります）")
+        return False
+    if not _has_webview2():
+        # pywebview は、黙って古い IE の部品に切り替える。この画面は IE では動かないので、ふだんのブラウザで開く
+        _tell("Edge WebView2 が無いので、アプリのウィンドウではなく、ふだんのブラウザで開きます。\n\n"
+              "ウィンドウで開くには、Microsoft の「WebView2 ランタイム」を入れてから、Company を開き直してください。")
         return False
     webview.create_window("Company", url, width=1380, height=860, min_size=(960, 600))
     # Windows（WinForms）は .ico しか受けない。PNG を渡すと "must be a picture that can be used as a Icon" で落ちる

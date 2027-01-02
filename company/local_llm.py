@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
+import time
 import urllib.request
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import net, paths
 from .providers import ProviderError, ToolCall, ToolSpec, Turn
 
 MODELS_DIR = paths.models_dir()   # 配布版と Windows は共有の C:\LLM\gguf、開発中は data/models
@@ -66,7 +69,9 @@ CATALOG: list[dict[str, Any]] = [
 ]
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|$)", re.DOTALL)
-JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+# ``` の囲みの始まり。小さいモデルは、囲みに付ける言語の名前を json に限らない（3B の実走では、道具の呼び出しに yaml と付けた）
+_FENCE = r"```[A-Za-z0-9_+.#-]*"
+JSON_BLOCK_RE = re.compile(_FENCE + r"\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 # --------------------------------------------------------------------------- #
@@ -141,6 +146,18 @@ class Download:
                 "error": self.error, "finished": self.finished}
 
 
+def _put_in_place(partial: Path, final: Path) -> None:
+    """取り終えた物の名前を替える。ウイルス対策などがファイルを掴んでいる間は替えられないので、少し待ってやり直す。"""
+    for wait in (1, 2, 4, 0):   # 推測の値
+        try:
+            partial.replace(final)
+            return
+        except PermissionError:
+            if not wait:
+                raise
+            time.sleep(wait)
+
+
 class DownloadManager:
     def __init__(self):
         self._active: dict[str, Download] = {}
@@ -169,8 +186,15 @@ class DownloadManager:
         partial = final.with_suffix(".part")
         try:
             start = partial.stat().st_size if partial.exists() else 0
+            if start >= d.total > 0:
+                # 全部そろった .part に続きを頼むと、416 が返って、何度押しても取れない。ちょうどなら名前を替えるだけ、超えていれば取り直す
+                if start == d.total:
+                    d.done = start
+                    _put_in_place(partial, final)
+                    return
+                start = 0
             req = urllib.request.Request(entry["url"], headers={"Range": f"bytes={start}-"} if start else {})
-            with urllib.request.urlopen(req, timeout=60) as resp, partial.open("ab" if start else "wb") as fh:
+            with net.urlopen(req, timeout=60) as resp, partial.open("ab" if start else "wb") as fh:
                 d.done = start if resp.status == 206 else 0
                 if resp.status != 206 and start:
                     fh.seek(0); fh.truncate()
@@ -182,7 +206,7 @@ class DownloadManager:
                     d.done += len(chunk)
             if d.done < d.total:
                 raise ProviderError(f"途中で切れました（{d.done}/{d.total} bytes）。もう一度押すと続きから再開します。")
-            partial.replace(final)
+            _put_in_place(partial, final)
         except Exception as exc:  # ネットワーク断など。UIに見せる
             d.error = str(exc)
         finally:
@@ -205,7 +229,6 @@ _reaper: list[Any] = []
 
 def _touch() -> None:
     import threading  # noqa: PLC0415
-    import time  # noqa: PLC0415
     _last_used[0] = time.monotonic()
     if _reaper:
         return
@@ -221,7 +244,6 @@ def _touch() -> None:
 
 
 def unload_if_idle(now: float | None = None) -> bool:
-    import time  # noqa: PLC0415
     now = time.monotonic() if now is None else now
     if not _ENGINES or now - _last_used[0] < IDLE_UNLOAD_SEC:
         return False
@@ -281,7 +303,6 @@ def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=Non
     """取り終えた直後のモデルは、Windows では読めないことがある（ウイルス対策の検査が新しい大きなファイルを掴んでいる間、
     llama.cpp の「Failed to load model from file」になる。Windows の実走 run 46 で、取り終えて 0.04 秒後に起きた）。
     最近できたファイルのときだけ、少し待って読み直す。古いファイルの失敗は本当の失敗なので、すぐ返す。"""
-    import time  # noqa: PLC0415
     sleep = sleep or time.sleep
     last: Exception | None = None
     extra = dict(extra or {})
@@ -313,6 +334,9 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
             "内蔵エンジン（llama-cpp-python）が入っていません。run.bat を実行し直すか、"
             "pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu"
         ) from exc
+    except (RuntimeError, OSError) as exc:  # 入っているのに、要る DLL が無くて読めない
+        raise ProviderError("内蔵エンジンを読み込めません。Company を入れ直しても直らないときは、Microsoft の "
+                            f"Visual C++ 再頒布可能パッケージ（x64）を入れてください。元のエラー: {str(exc)[:300]}") from exc
     key = (str(path), n_ctx, n_gpu_layers)
     with _ENGINE_LOCK:
         _touch()
@@ -347,15 +371,55 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
         return _ENGINES[key]
 
 
+MIN_ANSWER_TOKENS = 256   # 推測の値。答えを書く余りがこれより少ないときは、生成させずに「文脈がいっぱい」として扱う
+PER_MESSAGE_TOKENS = 8    # 推測の値。チャットの雛形が 1 通ごとに足す字句（役割の印と区切り）の見積もり
+
+
+def _context_of(engine, fallback: int) -> int:
+    """エンジンが実際に持っている文脈の長さ。機械に合わせて縮めて読み込んだときは、設定の値より小さい。"""
+    n_ctx = getattr(engine, "n_ctx", None)
+    try:
+        value = int(n_ctx()) if callable(n_ctx) else int(n_ctx or 0)
+    except (TypeError, ValueError, AttributeError, RuntimeError):  # 閉じたエンジンや、古い版の違う形
+        value = 0
+    return value if value > 0 else fallback
+
+
+def planned_context(model_id: str, n_ctx: int = 8192, n_gpu_layers: int = -1) -> int:
+    """そのモデルを読み込むときに、実際に使う文脈の長さ。「おまかせ」では、メモリが足りないと 4096 に縮む。
+
+    道具の結果や働き方の文の長さは、設定の値ではなく、この値に合わせる。縮んだのに設定の値のつもりで渡すと、
+    2 回目の道具の結果で文脈が溢れる。読み込み済みならその値を、まだなら同じ計算（hardware.plan）の結果を返す。"""
+    path = model_path(model_id)
+    engine = _ENGINES.get((str(path), n_ctx, n_gpu_layers))  # 鍵は取らない。生成中の鍵を待つと、次の役職が何分も始まらない
+    if engine is not None:
+        return _context_of(engine, n_ctx)
+    if n_gpu_layers != -1:
+        return n_ctx
+    try:
+        from . import hardware  # noqa: PLC0415
+        return int(hardware.plan(path.stat().st_size, hardware.gguf_block_count(path), n_ctx)["n_ctx"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return n_ctx  # モデルがまだ無い、読めない。見込みを出せないので、設定の値のまま
+
+
 def _count_tokens(engine, text: str) -> int:
     """エンジンの字句器で数える。無ければ 4 文字 1 トークンで概算する。"""
     tokenize = getattr(engine, "tokenize", None)
     if tokenize is not None:
         try:
             return len(tokenize(text.encode("utf-8"), add_bos=False))
-        except Exception:
-            pass
+        except RuntimeError:   # llama.cpp が数えられないとき。例外の文には渡した本文が丸ごと入るので、記録に出さない
+            print(f"字句を数えられないので、長さ（{len(text)} 文字）から見積もります", file=sys.stderr)
     return max(1, len(text) // 4) if text else 0
+
+
+def tool_line(t: ToolSpec) -> str:
+    """道具の一覧の 1 行。内蔵エンジンは道具を指示の文に書くので、1 行の長さがそのまま文脈を使う。"""
+    props = t.parameters.get("properties", {})
+    required = set(t.parameters.get("required", []))
+    args = ", ".join(f"{k}{'' if k in required else '?'}: {v.get('description', v.get('type', ''))}" for k, v in props.items())
+    return f"- {t.name}({args}) — {t.description}"
 
 
 def tool_instructions(tools: list[ToolSpec]) -> str:
@@ -371,11 +435,7 @@ def tool_instructions(tools: list[ToolSpec]) -> str:
         "",
         "使えるツール:",
     ]
-    for t in tools:
-        props = t.parameters.get("properties", {})
-        required = set(t.parameters.get("required", []))
-        args = ", ".join(f"{k}{'' if k in required else '?'}: {v.get('description', v.get('type', ''))}" for k, v in props.items())
-        lines.append(f"- {t.name}({args}) — {t.description}")
+    lines += [tool_line(t) for t in tools]
     # 小さいモデルは説明だけだと書式を落とす。1つ例を見せると安定する。
     first = tools[0]
     example_args = {k: "..." for k in first.parameters.get("required", [])}
@@ -386,6 +446,14 @@ def tool_instructions(tools: list[ToolSpec]) -> str:
         f'あなた: <tool_call>{json.dumps({"name": first.name, "arguments": example_args}, ensure_ascii=False)}</tool_call>',
     ]
     return "\n".join(lines)
+
+
+# 仕事の文の最後に足す一言。小さいモデルは、道具の使い方を system に書いただけでは、計画や手順の文を答えにして、
+# 道具を 1 回も呼ばない（3B の実走で、作る役職も読む指示の役職も 3 回中 0 回。足すと 3 回中 3 回）。文は推測で決めた
+FIRST_CALL_NOTE = ("\n\nまず、道具を 1 つだけ呼んでください。計画や手順は書かず、"
+                   '<tool_call>{"name": "道具の名前", "arguments": {…}}</tool_call> の形だけを返してください。')
+AFTER_RESULT_NOTE = ("\n\nこの結果で指示に答えられるなら、道具を呼ばずに、答えだけを文で書いてください。"
+                     "足りないときだけ、まだ試していない道具を 1 つ呼んでください。")
 
 
 def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
@@ -417,11 +485,11 @@ def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
     return None
 
 
-_TOOL_BLOCK = re.compile(r"```(?:json)?\s*\{[^`]*?\"name\"\s*:[^`]*?\"arguments\"\s*:[^`]*?\}\s*```", re.S)
+_TOOL_BLOCK = re.compile(_FENCE + r"\s*\{[^`]*?\"name\"\s*:[^`]*?\"arguments\"\s*:[^`]*?\}\s*```", re.S)
 
 
 def strip_tool_shapes(raw: str) -> str:
-    """道具を渡していない回の返事から、道具の呼び出しの形（タグ、```json の塊、裸の JSON）を落として文だけを残す。
+    """道具を渡していない回の返事から、道具の呼び出しの形（タグ、``` の囲みの塊、裸の JSON）を落として文だけを残す。
     落とさないと、作業の結果に道具の JSON がそのまま載る。"""
     text = raw.replace("<tool_call>", "").replace("</tool_call>", "")
     text = _TOOL_BLOCK.sub("", text)
@@ -432,7 +500,7 @@ def strip_tool_shapes(raw: str) -> str:
             break
         body, a, b = found
         try:
-            obj = json.loads(body)
+            obj = json.loads(body, strict=False)
         except json.JSONDecodeError:
             obj = None
         if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
@@ -443,60 +511,208 @@ def strip_tool_shapes(raw: str) -> str:
     return text.strip()
 
 
-def parse_tool_call(text: str) -> tuple[str, ToolCall | None]:
-    """返答からツール呼び出しを取り出す。無ければ (本文, None)。
+# 返事の頭が、道具の呼び出しの JSON（``` の囲みつきも含む）。読めなかったときに、答えの文と区別するのに使う
+_CALL_SHAPE = re.compile(r"\s*(?:" + _FENCE + r'\s*)?\{\s*"name"\s*:')
 
-    小さい模型は </tool_call> を閉じずに <tool_call> を何個も続けて吐くことがある（Windows の実走で 1,300 トークン分出た）。
+
+_FENCE_EDGES = re.compile(r"\A\s*" + _FENCE + r"\s*|\s*```\s*\Z")
+
+
+def _is_call(data: Any, tagged: bool, known: Collection[str] | None) -> bool:
+    """読めた JSON が、道具の呼び出しか。<tool_call> のタグの無い JSON は、arguments か parameters があるか、
+    名前が渡した道具にあるときだけ（答えに載った package.json の塊を、道具の呼び出しと読まない）。"""
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+        return False
+    return tagged or "arguments" in data or "parameters" in data or (known is not None and data["name"] in known)
+
+
+def parse_tool_call(text: str, known: Collection[str] | None = None) -> tuple[str, ToolCall | None]:
+    """返答からツール呼び出しを取り出す。無ければ (本文, None)。known は、渡した道具の名前。
+
+    小さいモデルは </tool_call> を閉じずに <tool_call> を何個も続けて吐くことがある（Windows の実走で 1,300 トークン分出た）。
     最初の 1 個だけを、括弧の釣り合いで切り出す。残りは捨てる（次のターンで道具の結果を見てから続ける）。"""
+    raw, at, tagged = None, 0, False
     tag = text.find("<tool_call>")
-    m = None
     if tag >= 0:
         found = _first_json_object(text, tag)
         if found:
-            raw, _s, _e = found
-
-            class _M:  # TOOL_CALL_RE と同じ形で返す
-                def group(self, _i):
-                    return raw
-
-                def start(self):
-                    return tag
-            m = _M()
-    if m is None:
+            raw, at, tagged = found[0], tag, True
+    if raw is None:
         m = JSON_BLOCK_RE.search(text)
-    if m is None:
+        if m:
+            raw, at = m.group(1), m.start()
+    if raw is None:
         # 1.5B は <tool_call> を付けずに {"name": ..., "arguments": ...} だけを吐くことがある（Windows の実走 run 35）。
-        # 本文がその 1 個の JSON だけなら道具の呼び出しとして読む
-        stripped = text.strip()
+        # 本文がその 1 個の JSON だけなら道具の呼び出しとして読む。``` を開いたまま閉じずに終わった返事も、同じに読む
+        stripped = _FENCE_EDGES.sub("", text).strip()
         if stripped.startswith("{") and stripped.endswith("}") and '"name"' in stripped:
             found = _first_json_object(stripped, 0)
             if found and found[2] >= len(stripped) - 1:
                 raw = found[0]
-
-                class _B:
-                    def group(self, _i):
-                        return raw
-
-                    def start(self):
-                        return 0
-                m = _B()
-    if not m:
+    if raw is None:
         return text.strip(), None
     try:
-        data = json.loads(m.group(1))
+        data = json.loads(raw, strict=False)  # 小さいモデルは、文字列の中に改行をそのまま書く（書き込むファイルの中身）
     except json.JSONDecodeError:
         return text.strip(), None
-    name = data.get("name")
-    if not isinstance(name, str):
+    if not _is_call(data, tagged, known):
         return text.strip(), None
     args = data.get("arguments") or data.get("parameters") or {}
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = json.loads(args, strict=False)
         except json.JSONDecodeError:
             args = {"_raw": args}
-    before = text[: m.start()].strip()
-    return before, ToolCall(id=f"call_{abs(hash(m.group(1))) % 10**8}", name=name, arguments=dict(args))
+    if not isinstance(args, dict):
+        args = {"_raw": args}  # 配列や数字。道具の側が「引数が不正です」と返して、モデルに直させる
+    return text[:at].strip(), ToolCall(id=f"call_{abs(hash(raw)) % 10**8}", name=data["name"], arguments=args)
+
+
+MAX_CALLS = 3   # 1 回の返事から実行する道具の数の上限（値は推測）
+
+
+def more_calls(raw: str, first: ToolCall, known: Collection[str]) -> list[ToolCall]:
+    """最初の呼び出しの後ろに、別の ``` の囲みで並んだ呼び出し。
+
+    3B は「読む」と「書く」を 1 回の返事に並べて書く。最初だけを実行すると、書き込みが毎回捨てられ、モデルは済んだと思って
+    また読むので、何も作らないまま終わる（B-057 の実走）。同じ呼び出しの繰り返しと、知らない道具は数えない。
+    同じ返事で読んだファイルへの書き込みは、中身を見ずに書いた物なので、読んだ結果を見てから書かせる。"""
+    calls = [first]
+    for block in JSON_BLOCK_RE.finditer(raw):
+        _, call = parse_tool_call(block.group(0), known)
+        if call is None or call.name not in known:
+            break
+        if any((c.name, c.arguments) == (call.name, call.arguments) for c in calls):
+            continue
+        path = call.arguments.get("path")
+        if call.name in ("write_file", "edit_file") and any(c.name == "read_file" and c.arguments.get("path") == path for c in calls):
+            break
+        calls.append(call)
+        if len(calls) >= MAX_CALLS:
+            break
+    return calls[1:]
+
+
+def enough_calls(text: str) -> bool:
+    """書きかけの返事に、もう実行する分の呼び出しがそろったか。上限まで並んだか、同じ囲みが 2 回出たら、そろったとみなす。"""
+    blocks = [b for b in JSON_BLOCK_RE.findall(text) if _CALL_SHAPE.match(b)]
+    return len(blocks) >= MAX_CALLS or len(set(blocks)) < len(blocks)
+
+
+def broken_call(raw: str, known: Collection[str]) -> bool:
+    """返事の頭が道具の呼び出しの JSON の形なのに、読めなかったか。答えに載っただけの JSON（読めて、呼び出しではない物）は数えない。"""
+    if not _CALL_SHAPE.match(raw):
+        return False
+    found = _first_json_object(raw, 0)
+    if not found:
+        return True  # 括弧が閉じていない（途中で終わった）
+    try:
+        return _is_call(json.loads(found[0], strict=False), False, known)
+    except json.JSONDecodeError:
+        return True
+
+
+ANSWER_SHARE = 4         # 答えを書く余りに空ける、文脈の割合の逆数（4 分の 1。値は推測）
+STUB_CHARS = 240         # 古い道具の結果を頭だけにするときに残す文字数（値は推測）
+MIN_RESULT_TOKENS = 96   # 最後の道具の結果を切り詰めるときに、残す最低の字句の数（値は推測）
+_RESULT_HEAD = '<tool_result name="'
+_STUB_NOTE = "\n…（前の結果なので、ここから先を省きました。要るときは、同じ道具でもう一度読んでください）\n</tool_result>"
+_CLIP_NOTE = "\n…（文脈に入りきらないので、ここから先を省きました）\n</tool_result>"
+
+
+def _is_result(message: dict) -> bool:
+    """道具の結果を運ぶ発話か（BuiltinProvider.tool_results が作る形）。指示の文と、やり直しの一言は縮めない。"""
+    return message.get("role") == "user" and str(message.get("content") or "").startswith(_RESULT_HEAD)
+
+
+def _stub(content: str) -> str:
+    """古い道具の結果を、頭だけにする。縮まらない短い結果は、そのまま返す。"""
+    if len(content) <= STUB_CHARS + len(_STUB_NOTE):
+        return content
+    head = content[:STUB_CHARS]
+    nl = head.rfind("\n")
+    return (head[:nl] if nl > STUB_CHARS // 2 else head) + _STUB_NOTE
+
+
+def _clip_to(engine, content: str, limit: int) -> str:
+    """道具の結果を、字句の数が limit に収まる所まで切り詰める。文字と字句の比は中身で変わるので、数え直しながら縮める。"""
+    # 結果の後ろに足した一言（AFTER_RESULT_NOTE）は残す。後ろから切るので、分けないと、長い結果のときだけ消える
+    note = AFTER_RESULT_NOTE if content.endswith(AFTER_RESULT_NOTE) else ""
+    content = content.removesuffix(AFTER_RESULT_NOTE)
+    have, keep, cut = _count_tokens(engine, content + note), len(content), content + note
+    for _ in range(8):
+        if have <= limit:
+            break
+        keep = max(1, int(keep * limit / max(1, have) * 0.95))
+        cut = content[:keep] + _CLIP_NOTE + note
+        have = _count_tokens(engine, cut)
+    return cut
+
+
+def answer_room(ctx: int, max_tokens: int) -> int:
+    """答えを書くために空けておく字句の数。道具の呼び出し（書き込むファイルの中身を含む）も、ここに書く。"""
+    return min(max_tokens, max(MIN_ANSWER_TOKENS, ctx // ANSWER_SHARE))
+
+
+def fit_messages(engine, messages: list[dict], ctx: int, room: int) -> tuple[list[dict], int]:
+    """履歴を文脈に収める。返すのは、エンジンに渡す発話の並びと、数えた字句の数。元の並びは書き換えない。
+
+    道具の結果は、読んだあとは要点しか要らないのに、履歴に全文が残り続ける。文脈の小さいモデルでは、
+    2 つ目の結果で文脈が埋まり、読んでから書く仕事が、書く前に打ち切られていた。
+    古い結果から順に頭だけにし、それでも入らなければ、最後の結果を空いている分に切り詰める。
+    毎回、元の履歴から同じ順で決めるので、いちど縮めた結果は次の回も同じ形になる（先頭からの一致が崩れず、エンジンの読み直しが増えない）。
+    """
+    def size(message: dict) -> int:
+        return _count_tokens(engine, str(message.get("content") or "")) + PER_MESSAGE_TOKENS
+
+    sizes = [size(m) for m in messages]
+    total = sum(sizes)
+    if total + room <= ctx:
+        return messages, total
+    fitted = list(messages)
+    results = [i for i, m in enumerate(fitted) if _is_result(m)]
+    for i in results[:-1]:
+        if total + room <= ctx:
+            break
+        content = str(fitted[i]["content"])
+        short = _stub(content)
+        if short == content:
+            continue
+        fitted[i] = {**fitted[i], "content": short}
+        shrunk = size(fitted[i])
+        total += shrunk - sizes[i]
+        sizes[i] = shrunk
+    if total + room > ctx and results:
+        last = results[-1]
+        free = ctx - (total - sizes[last])  # 最後の結果と答えに使える字句の数
+        # 答えの余りを空けて残る分を結果に使う。それでは結果がほとんど残らないときは、半分ずつに分ける（答えには最低の余りを残す）
+        spare = max(free - room, min(free // 2, free - MIN_ANSWER_TOKENS))
+        if MIN_RESULT_TOKENS <= spare < sizes[last]:
+            fitted[last] = {**fitted[last], "content": _clip_to(engine, str(fitted[last]["content"]), spare - PER_MESSAGE_TOKENS)}
+            total += size(fitted[last]) - sizes[last]
+    return fitted, total
+
+
+def with_call_note(history: list[dict]) -> list[dict]:
+    """その回にすることの一言を足した並びを返す。元の履歴は書き換えないので、画面と記録には出ない。
+
+    道具の結果がまだ無い回は、仕事の文の最後に「まず道具を」を足す。結果が載ったら外し、いちばん新しい結果の後ろに
+    「答えられるなら答えを」を足す。「まず道具を」を残すと、3B は上限まで道具を呼び続け、答えを書かなかった（実走）。
+    外すと仕事の文から後ろは計算し直しになるが、長い system（働き方の文と道具の一覧）は先頭からの一致に残る。"""
+    if any(_is_result(m) for m in history):
+        last = history[-1]
+        if not _is_result(last):
+            return history
+        return [*history[:-1], {**last, "content": str(last.get("content") or "") + AFTER_RESULT_NOTE}]
+    for i, message in enumerate(history):
+        if message.get("role") == "user" and not _is_result(message):
+            noted = {**message, "content": str(message.get("content") or "") + FIRST_CALL_NOTE}
+            return [*history[:i], noted, *history[i + 1:]]
+    return history
+
+
+class _NoRoom(Exception):
+    """答えを書く余りが文脈に無い。"""
 
 
 class BuiltinProvider:
@@ -527,15 +743,26 @@ class BuiltinProvider:
             raise ProviderError(f"モデルがまだダウンロードされていません: {self.model_id}。「設定」から取得してください。")
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
         _touch()
-        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *history]
+        ctx = _context_of(engine, self.n_ctx)
+        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *(with_call_note(history) if tools else history)]
         on_delta = getattr(self, "on_delta", None)
+        finish = None
+        roomy = False
         try:
             with _ENGINE_LOCK:
+                # 答えを書く余りを先に数える。余りが無いまま生成させると、llama.cpp は残りの数字句だけを書いて黙って切り、
+                # 切れた道具の呼び出しが答えとして残る（Windows の実走で、答えが read_file の JSON の途中で終わった）
+                room = answer_room(ctx, self.max_tokens)
+                messages, asked = fit_messages(engine, messages, ctx, room)
+                if asked + MIN_ANSWER_TOKENS > ctx:
+                    raise _NoRoom
+                roomy = asked + room <= ctx
                 if on_delta is None:
                     resp = engine.create_chat_completion(
                         messages=messages, temperature=temperature, max_tokens=self.max_tokens, repeat_penalty=1.15,
                         stop=["</tool_call>", "<tool_result", "\n<tool_call>"],
                     )
+                    finish = ((resp.get("choices") or [{}])[0] or {}).get("finish_reason")
                 else:
                     # 生成中の文字を流す。使い終わるまで _ENGINE_LOCK を持つ（llama.cpp は同時に1つ）
                     parts: list[str] = []
@@ -544,12 +771,17 @@ class BuiltinProvider:
                         messages=messages, temperature=temperature, max_tokens=self.max_tokens, repeat_penalty=1.15,
                         stop=["</tool_call>", "<tool_result", "\n<tool_call>"], stream=True,
                     ):
-                        delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                        choice = (chunk.get("choices") or [{}])[0] or {}
+                        delta = (choice.get("delta") or {}).get("content") or ""
                         if delta:
                             parts.append(delta)
                             on_delta(delta)
+                        finish = choice.get("finish_reason") or finish
                         if chunk.get("usage"):
                             usage_seen = chunk["usage"]
+                        if tools and "`" in delta and enough_calls("".join(parts)):
+                            finish = "stop"
+                            break   # 残りは実行しない。止めないと、同じ囲みを出力の上限まで書き続けて 8 分かかった（3B の実走）
                     text_out = "".join(parts)
                     if not usage_seen:
                         # llama.cpp のストリームは usage を返さない。字句器で数える（トークン上限の判定に使うため）
@@ -558,24 +790,47 @@ class BuiltinProvider:
                             "completion_tokens": _count_tokens(engine, text_out),
                         }
                     resp = {"choices": [{"message": {"content": text_out}}], "usage": usage_seen}
+        except _NoRoom:
+            raise ProviderError(self._context_text(ctx), "context_too_long") from None
         except Exception as exc:
             msg = str(exc)
             if "exceed" in msg or "context" in msg.lower():
-                raise ProviderError(f"コンテキスト長（{self.n_ctx}）を超えました。設定でコンテキスト長を増やすか、ターン数を減らしてください。") from exc
+                raise ProviderError(self._context_text(ctx), "context_too_long") from exc
             raise ProviderError(f"内蔵エンジンのエラー: {exc}") from exc
 
         raw = (resp["choices"][0]["message"].get("content") or "")
-        return self._turn_from(raw, resp.get("usage") or {}, tools)
+        usage = resp.get("usage") or {}
+        cut = False
+        if finish == "length":
+            # length は、出力の上限まで書いたか、文脈の端に当たったかのどちらか。llama.cpp は出力の上限を文脈の残りに縮めるので、
+            # 上限より手前で切れていれば、文脈の端。どちらの返事も途中で切れているので、答えにも道具の呼び出しにもしない
+            # 文脈の端でも、答えの余りを空けてあったなら、余りを使い切るほど長い返事を書いたということ。短く書き直させれば入る
+            written = int(usage.get("completion_tokens", 0))
+            if written + max(8, self.max_tokens // 50) < self.max_tokens and not roomy:  # 字句の数え直しのずれを見込む
+                raise ProviderError(self._context_text(ctx), "context_too_long")
+            cut = True
+        return self._turn_from(raw, usage, tools, cut)
 
-    def _turn_from(self, raw: str, usage: dict[str, Any], tools: list[Any]) -> Turn:
+    def _context_text(self, ctx: int) -> str:
+        if ctx < self.n_ctx:
+            return (f"コンテキスト長（{ctx}）を超えました。メモリが足りないので、設定の {self.n_ctx} から {ctx} に縮めて動かしています。"
+                    "ほかのアプリを閉じてメモリを空けるか、小さいモデルを選んでください。")
+        return f"コンテキスト長（{ctx}）を超えました。設定でコンテキスト長を増やすか、ターン数を減らしてください。"
+
+    def _turn_from(self, raw: str, usage: dict[str, Any], tools: list[Any], cut: bool = False) -> Turn:
         if tools:
-            text, call = parse_tool_call(raw)
+            known = {str(getattr(tool, "name", "")) for tool in tools}
+            text, call = parse_tool_call(raw, known)
+            malformed = call is None and broken_call(raw, known)
+            calls = [call, *more_calls(raw, call, known)] if call else []
         else:
             # 道具を渡していないのに道具の形を書いたら、それは答えではないので文だけを残す（上限で答えを書かせる 1 回）
-            text, call = strip_tool_shapes(raw), None
+            text, call, malformed, calls = strip_tool_shapes(raw), None, False, []
         return Turn(
             text=text,
-            tool_calls=[call] if call else [],
+            tool_calls=calls,
             assistant_message={"role": "assistant", "content": raw.strip() + ("</tool_call>" if call and "</tool_call>" not in raw else "")},
             usage={"input": int(usage.get("prompt_tokens", 0)), "output": int(usage.get("completion_tokens", 0))},
+            cut=cut and call is None,
+            malformed=malformed,
         )

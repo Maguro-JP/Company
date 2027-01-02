@@ -6,7 +6,9 @@ UI（server.py）とCLI（run.py）の両方がここを使う。
 from __future__ import annotations
 
 import csv
+import itertools
 import json
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -37,6 +39,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "roles": {},         # 役職ごとの上書き {"ceo": {"provider": "...", "model": "...", "api_key": "..."}}
     "webhook_url": "",         # Slack / Discord の incoming webhook。空なら知らせない
     "notify_on": "always",     # always | error
+    "workday_enabled": True,   # False = 休業。起動し直しても、止めた社員を勝手に出勤させない
+    "night_enabled": True,     # False = 夜勤なし
     "ui_animation": True,      # 動き。重い機械では切れる
     "ui_characters": True,     # 社員の絵。切ると名前だけの軽い表示
     "ui_theme": "system",      # system | dark | light
@@ -53,8 +57,8 @@ BUILD_TASK = """
 product/ にあるプロダクトを、顧客にとって価値が1つ増える状態にしてください。
 何を作るかはあなたが決めます。ただし、以下を満たすまでが1タスクです。
 
-1. list_files と read_file で現状を把握する
-2. 実装する（write_file）
+1. list_files（pattern は product/**）と read_file で現状を把握する
+2. 実装する（write_file。直すだけなら edit_file）
 3. product/tests/ にテストを足す
 4. run_command で `cd product && python -m unittest discover -s tests` を実行し、通ることを確認する
 5. 通ってから run_command で `git add -A && git commit -m "..."` する（落ちたままコミットしない）
@@ -149,7 +153,7 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
                 same = str(over.get("provider") or new) == str(prev.get("provider") or old)   # その役職が使うサービスが変わっていないか
                 over = {**over, "api_key": prev.get("api_key", "") if same else ""}
             roles[role] = over
-        patch["roles"] = roles
+        patch["roles"] = _keep_role_extras(roles, was, old, new)
     elif new != old:
         # 役職の鍵で、サービスの指定が無い物は、前の全体のサービスの鍵。新しいサービスには持ち込まない
         roles = {}
@@ -161,9 +165,42 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
     return patch
 
 
+def _keep_role_extras(roles: dict[str, Any], was: dict[str, Any], old: str, new: str) -> dict[str, Any]:
+    """画面が送ってくるのは、役職ごとのサービスとモデルだけ。API から入れた、ほかの上書き（鍵、番地、温度、上限）を、
+    画面の保存で消さない。鍵と番地は、その役職のサービスが変わらないときだけ残す。"""
+    out = dict(roles)
+    for role, prev in was.items():
+        if not isinstance(prev, dict):
+            continue
+        over = out.get(role)
+        if over is None:
+            if not prev.get("provider") and not prev.get("model"):   # 画面には出ていないので、送られてこないだけ
+                over = {}
+            else:
+                continue   # 画面で「全体に従う」に戻した
+        if not isinstance(over, dict):
+            continue
+        same = str(over.get("provider") or new) == str(prev.get("provider") or old)
+        keep = {k: v for k, v in prev.items() if k not in over and k not in ("provider", "model") and (same or k not in ("api_key", "base_url"))}
+        if over or keep:
+            out[role] = {**over, **keep}
+    return out
+
+
+def _check_secrets(patch: dict[str, Any]) -> None:
+    """伏せ字の印が混ざった鍵は、画面や API の返事を写しただけの物で、鍵ではない。保存すると、本物の鍵が消える。"""
+    found = [("鍵", patch.get("api_key")), ("通知の URL", patch.get("webhook_url"))]
+    roles = patch.get("roles") if isinstance(patch.get("roles"), dict) else {}
+    found += [(f"{role} の鍵", over.get("api_key")) for role, over in roles.items() if isinstance(over, dict)]
+    for label, value in found:
+        if KEPT in str(value or ""):
+            raise ValueError(f"{label}に伏せ字（{KEPT}）が混ざっています。変えるなら全部を打ち直し、変えないなら伏せ字のまま送ってください")
+
+
 def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     settings = load_settings()
     patch = _keep_secrets(patch, settings)
+    _check_secrets(patch)   # 保存済みの印だけの物は、上で元の鍵に戻っている
     for key in DEFAULT_SETTINGS:
         if key in patch:
             settings[key] = patch[key]
@@ -378,21 +415,136 @@ def _task_for(role: str, shared: str, instruction: str | None) -> str:
     return f"{shared}\n\n{base}"
 
 
-def result_chars_for(settings: dict[str, Any]) -> int:
-    """道具の結果 1 つの上限の文字数。内蔵エンジンはコンテキストが小さいので、その 3 割（1 トークン ≒ 2 文字）に収める。
-    クラウドの模型は大きいので切らない。"""
+def context_for(settings: dict[str, Any]) -> int:
+    """その設定で、実際に使う文脈の長さ。内蔵エンジンは、メモリが足りないと設定の値より縮めて読み込む。
+    文の長さを設定の値で決めると、縮んだ機械で、2 回目の道具の結果が入りきらなくなる。"""
+    ctx = int(settings.get("context", 8192) or 8192)
+    if settings.get("provider") != "builtin":
+        return ctx
+    from . import local_llm  # noqa: PLC0415
+    try:
+        layers = int(settings.get("gpu_layers", -1))
+    except (TypeError, ValueError):  # 設定の値が壊れている。理由は、このあとの相手を作る所が画面に出す
+        return ctx
+    return local_llm.planned_context(str(settings.get("model") or ""), ctx, layers)
+
+
+# 内蔵エンジンの文脈の割り当て（割合は推測の値）。文脈の大きさに合わせて決めた文字数を渡していたが、働き方・道具の一覧・
+# 会社の現状だけで文脈の 5〜7 割を使い、道具の結果が 1 つしか入らなかった（読んでから書く仕事が、書く前に打ち切られた）。
+# いつも渡す文は、合わせて文脈の半分までにし、残りを、道具の往復と答えに空ける。
+# 文字から字句への換算は、デフォルトのモデル（qwen2.5）の字句器で数えた値で、少なめに見る:
+# 日本語の文は 1 字句が 1.44〜1.67 文字、道具の一覧の行は 1.9〜2.15 文字、コードは 2.9 文字ほど。
+JA_CHARS_PER_TOKEN = 1.5
+TOOL_CHARS_PER_TOKEN = 2.0
+WORKSTYLE_SHARE = 0.12   # 働き方
+TOOLS_SHARE = 0.145      # 道具の一覧（会社の道具と、つないだツールの道具）
+DECISIONS_SHARE = 0.08   # 直近の意思決定記録
+SMALL_CONTEXT = 4096     # ここまでの文脈では、会社の現状を要点だけにする
+
+
+def result_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """道具の結果 1 つの上限の文字数。内蔵エンジンは、文脈の 6 割の文字数（コードなら文脈の 2 割、日本語の文なら 4 割ほど）で切る。
+    これは粗い上限で、字句で数えた切り詰めは、内蔵エンジンが呼び出しのたびにする（local_llm.fit_messages）。
+    クラウドのモデルは大きいので切らない。"""
     if settings.get("provider") != "builtin":
         return 0
-    ctx = int(settings.get("context", 8192) or 8192)
+    ctx = context_for(settings) if ctx is None else ctx
     return max(1200, int(ctx * 0.3) * 2)
 
 
-def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: bool) -> str:
+def notes_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """文脈がいっぱいになったときに渡し直す、道具の結果の控えの上限の文字数（値は推測）。
+    内蔵エンジンの 4096 では、4,000 文字の控えだけで文脈が埋まり、答えを書く余りが無くなる。"""
+    if settings.get("provider") != "builtin":
+        return 4000
+    ctx = context_for(settings) if ctx is None else ctx
+    return 1200 if ctx <= 4096 else 4000
+
+
+def decisions_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """直近の意思決定記録に使う文字数の上限。内蔵エンジンは、文脈の割り当て（DECISIONS_SHARE）に収める。"""
+    if settings.get("provider") != "builtin":
+        return context_builder.DECISIONS_CHARS
+    ctx = context_for(settings) if ctx is None else ctx
+    return min(context_builder.DECISIONS_CHARS, int(ctx * DECISIONS_SHARE * JA_CHARS_PER_TOKEN))
+
+
+def workstyle_chars_for(settings: dict[str, Any], ctx: int | None = None) -> int:
+    """働き方の文に使う文字数の上限。内蔵エンジンは、文脈の割り当て（WORKSTYLE_SHARE）に収める。"""
+    ctx = context_for(settings) if ctx is None else ctx
+    if settings.get("provider") != "builtin":
+        return workstyle.budget_for(ctx)
+    return min(workstyle.budget_for(ctx), int(ctx * WORKSTYLE_SHARE * JA_CHARS_PER_TOKEN))
+
+
+def brief_only(settings: dict[str, Any], ctx: int | None = None) -> bool:
+    """会社の現状を、要点だけにするか。内蔵エンジンの小さい文脈では、全文（千字句ほど）が文脈の 3 割を使う。
+    詳しい現状は、役職が read_file で読める。"""
+    if settings.get("provider") != "builtin":
+        return False
+    return (context_for(settings) if ctx is None else ctx) <= SMALL_CONTEXT
+
+
+def _partner_tool_order(extra: dict[str, Any], *hints: str) -> list[str]:
+    """相手の道具を、渡す順に並べる。hints（オーナーの指示、役職の定義の順）に名前の出た道具、名前の出た相手の道具の順に先にし、
+    残りは相手ごとに 1 つずつ回す（先に登録された相手の道具だけで上限が埋まって、ほかの相手の道具が 1 つも渡らない、を避ける）。"""
+    def tool_named(name: str, low: str) -> bool:
+        bare = name.partition("__")[2].lower()
+        # 相手の名前を付けずに書かれた道具の名前も拾う。ほかの相手の同じ名前の道具を、完全な名前の中の一致で拾わない
+        return name.lower() in low or (bool(bare) and re.search(rf"(?<![a-z0-9_]){re.escape(bare)}(?![a-z0-9_])", low) is not None)
+
+    def partner_named(name: str, low: str) -> bool:
+        label = extra[name][0].description.partition("]")[0].lstrip("[").strip().lower()  # 説明の頭の [相手の名前]
+        return any(word and word in low for word in (name.partition("__")[0].lower(), label))
+
+    first: list[str] = []
+    for hint in hints:
+        low = hint.lower()
+        for named in (tool_named, partner_named):
+            first += [name for name in extra if low and name not in first and named(name, low)]
+    seen = set(first)
+    groups: dict[str, list[str]] = {}
+    for name in extra:
+        if name not in seen:
+            groups.setdefault(name.partition("__")[0], []).append(name)
+    rest = [name for row in itertools.zip_longest(*groups.values()) for name in row if name]
+    return first + rest
+
+
+def tools_for(settings: dict[str, Any], can_write: bool, autonomy: dict[str, Any],
+              ctx: int | None = None, hint: str = "", role_text: str = "") -> tuple[dict[str, Any], int]:
+    """役職に渡す道具と、渡さなかった数。hint はオーナーの指示の文、role_text は役職の定義
+    （名前の出た相手の道具を、指示、定義の順に先に渡す）。
+
+    内蔵エンジンは、道具の一覧を指示の文に書く。つないだ相手のツールの道具が多いと、一覧だけで文脈が埋まって、
+    最初の呼び出しから入りきらなくなる。会社の道具は全部渡し、相手の道具は、一覧の文字数が上限に収まる分だけ渡す。
+    上限は、文脈の割り当て（TOOLS_SHARE）。"""
+    core = toolkit.toolset(can_write, autonomy)
+    extra = partners.toolset()
+    if settings.get("provider") != "builtin" or not extra:
+        return {**core, **extra}, 0
+    from . import local_llm  # noqa: PLC0415
+    ctx = context_for(settings) if ctx is None else ctx
+    budget = int(ctx * TOOLS_SHARE * TOOL_CHARS_PER_TOKEN)
+    used = len(local_llm.tool_instructions([spec for spec, _ in core.values()]))
+    out, dropped = dict(core), 0
+    for name in _partner_tool_order(extra, hint, role_text):
+        spec, fn = extra[name]
+        cost = len(local_llm.tool_line(spec)) + 1
+        if used + cost > budget:
+            dropped += 1
+            continue
+        out[name] = (spec, fn)
+        used += cost
+    return out, dropped
+
+
+def _system_for(agent_instructions: str, settings: dict[str, Any], instructed: bool, ctx: int | None = None) -> str:
     """役職の system。オーナーの指示があるときは、その旨を一番先に置く（役職の定義より上）。"""
-    ctx = int(settings.get("context", 8192) or 8192)
+    ctx = context_for(settings) if ctx is None else ctx
     head = ("オーナーの指示が最優先です。役職の定義や会社の現状より、この後の「オーナーの指示」を優先し、指示に無いことはしないでください。\n\n"
             if instructed else "")
-    return f"{head}{workstyle.build(max_chars=workstyle.budget_for(ctx))}\n\n{agent_instructions}"
+    return f"{head}{workstyle.build(max_chars=workstyle_chars_for(settings, ctx))}\n\n{agent_instructions}"
 
 
 def run_role(
@@ -401,8 +553,10 @@ def run_role(
 ) -> LoopResult | None:
     agent = load_agent(role)
     settings = settings_for_role(settings, role)
+    ctx = context_for(settings)  # 1 回だけ数える（内蔵エンジンの見込みは、GPU の空きを調べるので軽くない）
     # 指示があるときは全文の文脈を渡さない。1.5B の模型が「参考」の全文を答えに書き写した（Windows の実走 run 34）
-    shared = context_builder.brief(config) if instruction else context_builder.build(config, cadence)
+    shared = (context_builder.brief(config) if instruction or brief_only(settings, ctx)
+              else context_builder.build(config, cadence, decisions_chars_for(settings, ctx)))
     can_write = role in WRITER_ROLES and bool(config.autonomy.get("write_code", True))
 
     run.emit({"type": "role_start", "role": role, "title": agent.title,
@@ -410,21 +564,26 @@ def run_role(
     try:
         provider = make_provider(settings)
     except ProviderError as exc:
-        run.emit({"type": "error", "role": role, "text": str(exc)})
+        run.emit({"type": "error", "role": role, "text": str(exc), "kind": exc.kind})
         return None
 
+    tools, dropped = tools_for(settings, can_write, config.autonomy, ctx, instruction or "", agent.instructions)
+    if dropped:
+        run.emit({"type": "status", "role": role,
+                  "text": f"つないだツールの道具 {dropped} 件は、文脈に入りきらないので渡していません（設定でコンテキスト長を増やすか、クラウドの AI を選ぶと使えます）"})
     result = run_loop(
         provider=provider,
-        system=_system_for(agent.instructions, settings, bool(instruction)),
+        system=_system_for(agent.instructions, settings, bool(instruction), ctx),
         task=_task_for(role, shared, instruction),
-        tools={**toolkit.toolset(can_write, config.autonomy), **partners.toolset()},
+        tools=tools,
         emit=run.emit,
         max_turns=int(settings.get("max_turns", 60)),
         temperature=float(settings.get("temperature", 0.2)),
         stop=run.stop,
         role=role,
         max_total_tokens=int(settings.get("max_tokens_per_run", 0) or 0),
-        result_chars=result_chars_for(settings),
+        result_chars=result_chars_for(settings, ctx),
+        notes_chars=notes_chars_for(settings, ctx),
     )
     run.emit({"type": "role_end", "role": role, "turns": result.turns,
               "tool_calls": result.tool_calls, "usage": result.usage, "reason": result.stopped_reason})

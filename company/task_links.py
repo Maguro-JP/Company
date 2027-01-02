@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import partners, tasks
+from . import net, partners, tasks
 from .config import DATA_DIR
 
 LINKS_PATH = DATA_DIR / "task_links.json"
@@ -26,7 +26,15 @@ KINDS = {
     "mcp": "MCP を持つサービス（Linear、Notion、Jira、Asana など）",
 }
 TIMEOUT = 20
-_LOCK = threading.Lock()
+MAX_PAGES = 20    # 1 回の同期で読むページの上限。トークンの無い GitHub は半分（1 時間に 60 回までで、同期は 15 分ごとのため）
+_LOCK = threading.Lock()        # つなぎ先の一覧
+_SYNC_LOCK = threading.Lock()   # 勤務と画面の同期が重なって、同じ仕事を 2 件積まないように、取り込みは 1 つずつ
+_SEEN_LOCK = threading.Lock()   # 取り込んだ仕事の控え
+
+
+class LinksReadError(RuntimeError):
+    """既存のファイルを読めないため、書き換えを中止する。"""
+
 
 Http = Callable[[str, str, dict[str, str], bytes | None], Any]
 
@@ -34,7 +42,7 @@ Http = Callable[[str, str, dict[str, str], bytes | None], Any]
 def _http(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> Any:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with net.urlopen(req, timeout=TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"HTTP {exc.code}（鍵や置き場を確かめてください）") from exc
@@ -43,15 +51,30 @@ def _http(method: str, url: str, headers: dict[str, str], body: bytes | None = N
     return json.loads(raw) if raw.strip() else None
 
 
-def _load(path: Path | None = None) -> list[dict[str, Any]]:
+def _read(path: Path, kind: type, what: str) -> Any:
+    """無いときは空、読めないときは LinksReadError。読めない物を空とみなして上書きすると、元の中身が全部消えるため。"""
     try:
-        rows = json.loads((path or LINKS_PATH).read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8-sig"))   # 手で直すと BOM が付くことがある
+        if not isinstance(data, kind) or not all(isinstance(r, dict) for r in (data.values() if kind is dict else data)):
+            raise ValueError("中身の形が違います")
+        return data
+    except FileNotFoundError:
+        return kind()
+    except (OSError, ValueError) as exc:
+        raise LinksReadError(f"{what}（{path.name}）を読めないため、元のファイルを変更しませんでした: {exc}") from exc
+
+
+def _load(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    """strict は、書き換える前の読み込みに使う。"""
+    try:
+        return _read(path or LINKS_PATH, list, "つなぎ先の一覧")
+    except LinksReadError:
+        if strict:
+            raise
         return []
 
 
-def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
+def _save(rows: Any, path: Path | None = None) -> None:
     path = path or LINKS_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -82,23 +105,30 @@ def add(kind: str, token: str = "", target: str = "", name: str = "", role: str 
         return {"error": "Todoist の API トークンを書いてください（設定 → 連携 → 開発者）"}
     link = {"id": f"{kind}-{uuid.uuid4().hex[:6]}", "kind": kind, "token": token.strip(), "target": target,
             "name": name.strip() or (target or KINDS[kind]), "role": role or "ceo", "last": ""}
-    with _LOCK:
-        rows = _load(path)
-        rows.append(link)
-        _save(rows, path)
-    if kind == "mcp":
-        _register_mcp(link)
+    try:
+        with _LOCK:
+            rows = _load(path, strict=True)
+            if kind == "mcp":
+                _register_mcp(link)   # こちらのファイルが読めないときは、どちらも書き換えない
+            rows.append(link)
+            _save(rows, path)
+    except LinksReadError as exc:
+        return {"error": str(exc)}
     return public(link)
 
 
 def remove(link_id: str, path: Path | None = None) -> dict[str, Any]:
-    with _LOCK:
-        rows = _load(path)
-        left = [r for r in rows if r["id"] != link_id]
-        if len(left) == len(rows):
-            return {"error": f"つなぎ先がありません: {link_id}"}
-        _save(left, path)
-    _unregister_mcp(link_id)
+    try:
+        with _LOCK:
+            rows = _load(path, strict=True)
+            left = [r for r in rows if r["id"] != link_id]
+            if len(left) == len(rows):
+                return {"error": f"つなぎ先がありません: {link_id}"}
+            if any(r["id"] == link_id and r["kind"] == "mcp" for r in rows):
+                _unregister_mcp(link_id)
+            _save(left, path)
+    except LinksReadError as exc:
+        return {"error": str(exc)}
     return {"removed": link_id}
 
 
@@ -124,99 +154,213 @@ def _unregister_mcp(link_id: str) -> None:
 
 
 def _partner_extra() -> list[dict[str, Any]]:
-    try:
-        rows = json.loads(partners.PARTNERS_FILE.read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
-    except (OSError, json.JSONDecodeError):
-        return []
+    return _read(partners.PARTNERS_FILE, list, "つなぐ相手の一覧")
 
 
 # ---------- 取り込み（向こう → 会社）と完了の書き戻し（会社 → 向こう） ----------
+#
+# 取り込んだ仕事の控え（data/task_links_seen.json）: {つなぎ先の id: {向こうの番号: 印}}
+# 帳簿の行だけで取り込み済みかどうかを決めると、消した仕事と清掃が抜いた仕事が、次の同期で戻る。
+# 向こうの一覧から無くなった番号は控えから外すので、向こうで開き直した仕事は、新しい仕事として取り込む。
+# 印: sent = 完了を伝えた、unsent = 伝えられていない（次の同期で伝え直す）、missing = 1 回だけ一覧に無かった
 
-def _fetch(link: dict[str, Any], http: Http) -> list[dict[str, Any]]:
-    """向こうの開いている仕事を {ext_id, title, note, priority} の並びで返す。"""
+def _seen_path(tasks_path: Path | None) -> Path:
+    return (tasks_path or tasks.TASKS_PATH).with_name("task_links_seen.json")
+
+
+def _load_seen(tasks_path: Path | None) -> dict[str, dict[str, Any]]:
+    return _read(_seen_path(tasks_path), dict, "取り込んだ仕事の控え")
+
+
+def _marks(seen: dict[str, dict[str, Any]], link_id: str, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """このつなぎ先の控え。控えを持たない前の版が取り込んだ仕事は、帳簿から拾う。"""
+    if link_id not in seen:
+        seen[link_id] = {str(r["ext_id"]): {} for r in rows if r.get("source") == link_id and r.get("ext_id")}
+    return seen[link_id]
+
+
+def _mark(link_id: str, ext_id: str, mark: dict[str, Any], tasks_path: Path | None = None) -> None:
+    with _SEEN_LOCK:
+        seen = _load_seen(tasks_path)
+        _marks(seen, link_id, tasks._load(tasks_path, strict=True))[ext_id] = mark
+        _save(seen, _seen_path(tasks_path))
+
+
+def _fetch(link: dict[str, Any], http: Http) -> tuple[list[dict[str, Any]], int, bool]:
+    """向こうの開いている仕事を {ext_id, title, note, priority} の並びで返す。読んだページの数と、最後まで読めたかも返す。"""
+    out: list[dict[str, Any]] = []
     if link["kind"] == "todoist":
-        out, cursor = [], None
-        for _ in range(20):
+        cursor = None
+        for page in range(1, MAX_PAGES + 1):
             q = {"limit": "200", **({"cursor": cursor} if cursor else {})}
             data = http("GET", "https://api.todoist.com/api/v1/tasks?" + urllib.parse.urlencode(q),
-                        {"Authorization": f"Bearer {link['token']}"}, None) or {}
-            for t in data.get("results", []):
+                        {"Authorization": f"Bearer {link['token']}"}, None)
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                raise RuntimeError("向こうの答えの形が違います")   # 空とみなすと、開いている仕事を全部閉じてしまう
+            for t in data["results"]:
                 # Todoist の優先度は 4 が最も急ぎ。会社の帳簿は 1 が急ぎ
                 p = t.get("priority", 1)
-                out.append({"ext_id": t["id"], "title": t.get("content", ""), "note": t.get("description", ""),
+                out.append({"ext_id": str(t["id"]), "title": t.get("content", ""), "note": t.get("description", ""),
                             "priority": 1 if p >= 4 else 2 if p >= 2 else 3})
             cursor = data.get("next_cursor")
             if not cursor:
-                break
-        return out
+                return out, page, True
+        return out, MAX_PAGES, False
     if link["kind"] == "github":
+        limit = MAX_PAGES if link.get("token") else MAX_PAGES // 2
         headers = {"Accept": "application/vnd.github+json", **({"Authorization": f"Bearer {link['token']}"} if link.get("token") else {})}
-        rows = http("GET", f"https://api.github.com/repos/{link['target']}/issues?state=open&per_page=100", headers, None) or []
-        return [{"ext_id": str(i["number"]), "title": i.get("title", ""), "note": (i.get("body") or "")[:2000],
-                 "priority": 1 if any(lb.get("name") in ("urgent", "急ぎ", "bug") for lb in i.get("labels", [])) else 2}
-                for i in rows if "pull_request" not in i]
-    return []  # MCP のサービスは道具で直接触る
+        for page in range(1, limit + 1):
+            rows = http("GET", f"https://api.github.com/repos/{link['target']}/issues?state=open&per_page=100&page={page}", headers, None)
+            if not isinstance(rows, list):
+                raise RuntimeError("向こうの答えの形が違います")
+            out += [{"ext_id": str(i["number"]), "title": i.get("title", ""), "note": (i.get("body") or "")[:2000],
+                     "priority": 1 if any(lb.get("name") in ("urgent", "急ぎ", "bug") for lb in i.get("labels", [])) else 2}
+                    for i in rows if "pull_request" not in i]
+            if len(rows) < 100:
+                return out, page, True
+        return out, limit, False
+    return [], 0, False  # MCP のサービスは道具で直接触る
 
 
 def pull(link: dict[str, Any], http: Http = _http, tasks_path: Path | None = None) -> dict[str, Any]:
-    """向こうの開いている仕事のうち、まだ帳簿に無いものを積む。"""
-    have = {(r.get("source"), r.get("ext_id")) for r in tasks._load(tasks_path, strict=True)}
-    items = _fetch(link, http)
-    added = 0
-    for it in items:
-        if (link["id"], it["ext_id"]) in have:
+    """向こうの開いている仕事のうち、まだ取り込んでいないものを積み、向こうで終わったものを閉じる。"""
+    with _SYNC_LOCK:
+        tasks._load(tasks_path, strict=True)   # 読めないときは、通信の前に止める
+        _load_seen(tasks_path)
+        items, pages, complete = _fetch(link, http)
+        opened = {it["ext_id"] for it in items}
+        _resend(link, http, opened, tasks_path)
+        with _SEEN_LOCK:
+            rows = tasks._load(tasks_path, strict=True)
+            seen = _load_seen(tasks_path)
+            marks = _marks(seen, link["id"], rows)
+            gone = _gone(marks, opened, pages) if complete else set()
+            # 完了を伝えた仕事が無くなるのは当たり前。その行が未着手なら、オーナーがやり直しを頼んだ物なので閉じない
+            ended = {e for e in gone if not marks.pop(e).get("sent")}
+            closed = tasks.close_ended(link["id"], ended, tasks_path) if ended else 0
+            active = {str(r.get("ext_id")) for r in rows if r.get("source") == link["id"] and r["status"] != "done"}
+            added = 0
+            try:
+                for it in items:
+                    if it["ext_id"] not in marks and it["ext_id"] not in active:
+                        # 題の無い仕事が 1 件あるだけで、後ろの仕事まで取り込めなくならないようにする
+                        title = it["title"] if str(it["title"] or "").strip() else f"（題の無い仕事 {it['ext_id']}）"
+                        row = tasks.add(title, link.get("role") or "ceo", it["note"], by=link["name"],
+                                        priority=it["priority"], path=tasks_path, source=link["id"], ext_id=it["ext_id"])
+                        if "error" in row:
+                            raise RuntimeError(row["error"])
+                        added += 1
+                    marks.setdefault(it["ext_id"], {})
+            finally:
+                _save(seen, _seen_path(tasks_path))
+            unsent = sum(1 for m in marks.values() if m.get("unsent"))
+    return {"link": link["id"], "seen": len(items), "added": added, "closed": closed, "unsent": unsent, "complete": complete}
+
+
+def _gone(marks: dict[str, dict[str, Any]], opened: set[str], pages: int) -> set[str]:
+    """向こうの一覧から無くなった番号。
+
+    ページをまたいで読む間に 1 件閉じると、後ろのページがずれて、開いている仕事が一覧から漏れることがある。
+    2 ページ以上のときは、続けて 2 回無かった物だけを、無くなったとみなす。"""
+    gone = set()
+    for ext_id, mark in marks.items():
+        if ext_id in opened:
+            mark.pop("missing", None)
+        elif pages <= 1 or mark.get("missing"):
+            gone.add(ext_id)
+        else:
+            mark["missing"] = True
+    return gone
+
+
+def _resend(link: dict[str, Any], http: Http, opened: set[str], tasks_path: Path | None) -> None:
+    """前に伝えられなかった完了を、もう一度伝える。"""
+    waiting = {e: m for e, m in _load_seen(tasks_path).get(link["id"], {}).items() if m.get("unsent") and e in opened}
+    if not waiting:
+        return
+    active = {str(r.get("ext_id")) for r in tasks._load(tasks_path, strict=True)
+              if r.get("source") == link["id"] and r["status"] != "done"}
+    for ext_id, mark in waiting.items():
+        if ext_id in active:
+            _mark(link["id"], ext_id, {}, tasks_path)   # オーナーが未着手に戻したので、もう伝えない
             continue
-        row = tasks.add(it["title"], link.get("role") or "ceo", it["note"], by=link["name"],
-                        priority=it["priority"], path=tasks_path)
-        if "error" in row:
-            raise RuntimeError(row["error"])
-        tasks.update(row["id"], path=tasks_path, source=link["id"], ext_id=it["ext_id"])
-        added += 1
-    return {"link": link["id"], "seen": len(items), "added": added}
+        try:
+            _close(link, ext_id, mark, http)
+        except (RuntimeError, ValueError):
+            _mark(link["id"], ext_id, mark, tasks_path)   # 残った件数は pull が数えて、つなぎ先の行に出す
+        else:
+            _mark(link["id"], ext_id, {"sent": True}, tasks_path)
 
 
-def push_done(row: dict[str, Any], http: Http = _http, path: Path | None = None) -> str | None:
-    """会社で終えた仕事を、向こうでも完了にする。向こうに無い仕事なら何もしない。"""
-    link = next((r for r in _load(path) if r["id"] == row.get("source")), None)
-    if not link or not row.get("ext_id"):
-        return None
+def _close(link: dict[str, Any], ext_id: str, mark: dict[str, Any], http: Http) -> str | None:
+    """向こうの仕事を閉じる。コメントを書けたら mark に残す（閉じるのだけ失敗したときに、二度書かないため）。"""
     if link["kind"] == "todoist":
-        http("POST", f"https://api.todoist.com/api/v1/tasks/{row['ext_id']}/close",
+        http("POST", f"https://api.todoist.com/api/v1/tasks/{ext_id}/close",
              {"Authorization": f"Bearer {link['token']}"}, None)
         return "closed"
     if link["kind"] == "github" and link.get("token"):
         headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {link['token']}",
                    "Content-Type": "application/json"}
-        base = f"https://api.github.com/repos/{link['target']}/issues/{row['ext_id']}"
-        if row.get("result"):
+        base = f"https://api.github.com/repos/{link['target']}/issues/{ext_id}"
+        if mark.get("result"):
             http("POST", base + "/comments", headers,
-                 json.dumps({"body": f"Company の社員が終えました。\n\n{row['result']}"}).encode("utf-8"))
+                 json.dumps({"body": f"Company の社員が終えました。\n\n{mark['result']}"}).encode("utf-8"))
+            mark["result"] = ""
         http("PATCH", base, headers, json.dumps({"state": "closed"}).encode("utf-8"))
         return "closed"
     return None
 
 
+def push_done(row: dict[str, Any], http: Http = _http, path: Path | None = None) -> str | None:
+    """会社で終えた仕事を、向こうでも完了にする。向こうに無い仕事なら何もしない。"""
+    if not row.get("source") or not row.get("ext_id"):
+        return None
+    ext_id = str(row["ext_id"])
+    mark = {"unsent": True, "result": row.get("result") or ""}
+    try:
+        link = next((r for r in _load(path, strict=True) if r["id"] == row["source"]), None)
+        if not link:
+            return None
+        out = _close(link, ext_id, mark, http)
+    except Exception:
+        _mark(row["source"], ext_id, mark)   # 次の同期で伝え直す
+        raise
+    if out:
+        _mark(link["id"], ext_id, {"sent": True})
+    return out
+
+
+def _last(res: dict[str, Any]) -> str:
+    """つなぎ先の行に出す、前の同期の結果。"""
+    return (f"取り込み {res['added']} 件（向こうに {res['seen']} 件）"
+            + (f"・向こうで終わった {res['closed']} 件を閉じました" if res["closed"] else "")
+            + (f"・完了を伝えられていない {res['unsent']} 件を、次の同期で伝え直します" if res["unsent"] else "")
+            + ("" if res["complete"] else "・件数が多いので、途中まで読みました"))
+
+
 def sync_all(http: Http = _http, path: Path | None = None) -> list[dict[str, Any]]:
     # 通信の間はロックを持たない（足す・消すを待たせない）。書く直前に読み直し、同期した行の last だけを反映する。
     # 古い rows で丸ごと上書きすると、同期中に足したリンクが消え、消したリンクが戻るため
-    out = []
+    out: list[dict[str, Any]] = []
     lasts: dict[str, str] = {}
-    for link in _load(path):
-        if link["kind"] == "mcp":
-            continue
-        try:
-            res = pull(link, http)
-            lasts[link["id"]] = f"取り込み {res['added']} 件（向こうに {res['seen']} 件）"
-        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
-            res = {"link": link["id"], "error": str(exc)}
-            lasts[link["id"]] = f"失敗: {exc}"
-        out.append(res)
-    if lasts:
-        with _LOCK:
-            rows = _load(path)
-            for row in rows:
-                if row["id"] in lasts:
-                    row["last"] = lasts[row["id"]]
-            _save(rows, path)
+    try:
+        for link in _load(path, strict=True):
+            if link["kind"] == "mcp":
+                continue
+            try:
+                res = pull(link, http)
+                lasts[link["id"]] = _last(res)
+            except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+                res = {"link": link["id"], "error": str(exc)}
+                lasts[link["id"]] = f"失敗: {exc}"
+            out.append(res)
+        if lasts:
+            with _LOCK:
+                rows = _load(path, strict=True)
+                for row in rows:
+                    if row["id"] in lasts:
+                        row["last"] = lasts[row["id"]]
+                _save(rows, path)
+    except LinksReadError as exc:
+        out.append({"error": str(exc)})
     return out

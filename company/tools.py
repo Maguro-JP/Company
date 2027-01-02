@@ -10,11 +10,12 @@ import re
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePath
 from typing import Any, Callable
 
 from . import paths
-from .proc import hidden
+from .proc import POLL_SEC, hidden, kill_tree, result_limit, stop_requested
 from .config import ROOT
 from .providers import ToolSpec
 
@@ -53,10 +54,83 @@ def read_file(args: dict[str, Any]) -> str:
     if not path.exists():
         return f"ファイルが存在しません: {args['path']}"
     if path.is_dir():
-        return f"ディレクトリです。list_files を使ってください: {args['path']}"
+        # 「list_files を使って」とだけ返すと、小さいモデルは 2 つの道具を往復した（3B の実走）。中を見せて終わらせる
+        return f"ディレクトリなので、中の一覧を返します:\n{list_files({'pattern': args['path']})}"
     if paths.is_key_file(path):
         return f"読みませんでした: {paths.KEY_FILE_REFUSAL}（{args['path']}）"
-    return _clip(path.read_text(encoding="utf-8", errors="replace"))
+    return _page(path.read_text(encoding="utf-8", errors="replace"), args.get("start_line"))
+
+
+def _limit() -> int:
+    """この実行で、道具の結果 1 つに見せられる文字数。"""
+    return min(MAX_OUTPUT_CHARS, result_limit.get() or MAX_OUTPUT_CHARS)
+
+
+PAGE_NOTE = 120   # 続きの案内のために空けておく文字数
+
+
+def _page(text: str, start_line: Any) -> str:
+    """start 行目から、上限に入る分だけを行の切れ目まで見せ、続きがあれば、次に読む行の番号を添える。
+
+    前は頭の部分しか読めなかった。見えていない後ろを知らないままファイルを丸ごと書き直すと、後ろが消える。"""
+    try:
+        start = max(1, int(start_line))   # 小さいモデルは数を文字で送ることがある
+    except (TypeError, ValueError, OverflowError):
+        start = 1   # 読めない値は、断らずに頭から見せる
+    limit = _limit()
+    if start == 1 and len(text) <= limit:
+        return text
+    rows = text.split("\n")
+    if rows[-1] == "":
+        rows.pop()   # 最後の改行の後ろは、行に数えない
+    if start > len(rows):
+        return f"このファイルは {len(rows)} 行です。{start} 行目はありません"
+    room, shown, used = max(1, limit - PAGE_NOTE), [], 0
+    for row in rows[start - 1:]:
+        if shown and used + len(row) + 1 > room:
+            break
+        shown.append(row[:room])
+        used += len(row) + 1
+    end = start + len(shown) - 1
+    long = f"{start} 行目は長いので途中までです。" if len(rows[start - 1]) > room else ""
+    more = f"続きは read_file の start_line={end + 1}" if end < len(rows) else ""
+    return "\n".join(shown) + (f"\n...（{long}全 {len(rows)} 行のうち {start}〜{end} 行目。{more}）" if more or long else "")
+
+
+def edit_file(args: dict[str, Any]) -> str:
+    """ファイルの 1 か所だけを置き換える。長いファイルを丸ごと書き直さずに直せる。"""
+    path, name = _resolve(args["path"]), args["path"]
+    old, new = args.get("old"), args.get("new")
+    if not isinstance(old, str) or not old:
+        return f"引数が不正です: old（今ある文字列）がありません。{name} は書き換えていません。"
+    if not isinstance(new, str):
+        return f"引数が不正です: new（置き換えたあとの文字列）がありません。{name} は書き換えていません。"
+    if paths.is_key_file(path):
+        return f"鍵を持つファイルなので、{name} は書き換えていません（設定は会社の画面から変えます）。"
+    if not path.is_file():
+        return f"ファイルが存在しません: {name}"
+    try:
+        raw = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return f"UTF-8 の文字のファイルではないので、{name} は書き換えていません。"
+    # 読むときは改行が \n に揃って見えるので、揃えてから探し、元の改行に戻して書く
+    crlf = "\r\n" in raw
+    text, old, new = (s.replace("\r\n", "\n") for s in (raw, old, new))
+    found = text.count(old)
+    if found != 1:
+        why = "old の文字列が見つかりません。read_file で今の中身を読み、そのまま写してください" if not found else (
+            f"old と同じ文字列が {found} か所にあります。前後の行も入れて、1 か所に決まる形にしてください")
+        return f"{why}。{name} は書き換えていません。"
+    text = text.replace(old, new)
+    _write(path, text.replace("\n", "\r\n") if crlf else text)
+    return f"1 か所を直しました: {name}"
+
+
+def _write(path: Path, text: str) -> None:
+    """書いている途中で落ちても、元のファイルが半分だけの中身にならないよう、別名に書いてから名前を替える。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8", newline="")
+    os.replace(tmp, path)
 
 
 def write_file(args: dict[str, Any]) -> str:
@@ -70,11 +144,13 @@ def write_file(args: dict[str, Any]) -> str:
         return f"鍵を持つファイルなので、{args['path']} は書き換えていません（設定は会社の画面から変えます）。"
     if content == "" and path.is_file() and path.stat().st_size > 0:
         return f"中身が空なので、{args['path']} は書き換えていません（既にある中身が消えます）。書く中身を content に入れてください。"
+    have = len(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else 0
+    # 1 回では読み切れない長さのファイルを、半分より短く書き直すのは、見えていた頭だけを書いた形（半分は推測の値）
+    if have > _limit() and len(content) < have // 2:
+        return (f"{args['path']} は {have} 文字あり、1 回では全部を読めません。{len(content)} 文字で書き直すと後ろが消えるので、書き換えていません。"
+                "直す所だけを edit_file で置き換えてください。")
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 書いている途中で落ちても、元のファイルが半分だけの中身にならないよう、別名に書いてから名前を替える
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    _write(path, content)
     return f"書き込みました: {args['path']} ({len(content)} 文字)"
 
 
@@ -95,29 +171,69 @@ def list_files(args: dict[str, Any]) -> str:
     if shape.anchor or ".." in shape.parts:
         raise PermissionError(f"リポジトリの外は見られません: {pattern}（パターンは、リポジトリの中の相対の形で書いてください）")
     root = Path(ROOT).resolve()
+    folder = pattern.rstrip("/\\")
+    is_dir = bool(folder) and not any(c in folder for c in "*?[") and (Path(ROOT) / folder).is_dir()
+    if is_dir:   # glob はディレクトリそのものしか返さず「該当なし」になる。名前だけ渡されたら、中を並べる
+        pattern = f"{folder}/**/*"
     skip = {".git", "__pycache__", "node_modules", ".venv", "venv"}
     found = []
+    # 点で始まる場所（.claude など、開発の道具）は、パターンで名指ししたときだけ見せる。始めの作業場では、**/*.py の答えが
+    # 全部 .claude の下になり、小さいモデルは製品ではなくその 1 つを読み続けた。省いた数は答えに書く
+    named = any(part.startswith(".") for part in PurePath(pattern).parts)
+    base, hidden = len(Path(ROOT).parts), 0
     for path in sorted(ROOT.glob(pattern)):
         if any(part in skip for part in path.parts):
             continue
         if path.is_file() and _inside(path, root):   # 中に置いたリンクの先が外なら、名前も返さない
+            if not named and any(part.startswith(".") for part in path.parts[base:-1]):
+                hidden += 1
+                continue
             found.append(path.relative_to(ROOT).as_posix())
         if len(found) >= 500:
             found.append("...（500件で打ち切り）")
             break
-    return "\n".join(found) if found else "（該当なし）"
+    lines = found or ["（空のディレクトリです。中にファイルはありません）" if is_dir else "（該当なし）"]
+    if hidden:
+        lines.append(f"（点で始まるディレクトリの {hidden} 件は省きました。見るときは .claude/** のように名指しします）")
+    return "\n".join(lines)
 
 
-def _run(command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+class _Stopped(Exception):
+    """コマンドの途中で「止める」が押された。"""
+
+
+def _run(command: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """コマンドを動かす。時間切れと「止める」では、シェルの子も孫も一緒に止める。
+
+    subprocess.run の時間切れはシェルだけを止めるので、シェルが起こしたテストやサーバーが残り続けた。"""
+    proc = subprocess.Popen(
         command,
         shell=True,
         cwd=str(ROOT),
-        capture_output=True,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=COMMAND_TIMEOUT_SEC, **hidden())
+        start_new_session=sys.platform != "win32", **hidden())
+    deadline = time.monotonic() + COMMAND_TIMEOUT_SEC
+    while True:
+        try:
+            out, err = proc.communicate(timeout=POLL_SEC)
+            return subprocess.CompletedProcess(command, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            stopped = stop_requested()
+            if not stopped and time.monotonic() < deadline:
+                continue
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass  # OS が止めきれない処理を待ち続けない
+        if stopped:
+            raise _Stopped
+        raise subprocess.TimeoutExpired(command, COMMAND_TIMEOUT_SEC)
 
 
 def _tests_block_commit(command: str) -> str | None:
@@ -146,20 +262,13 @@ def _command_env() -> dict[str, str]:
 
 def run_command(args: dict[str, Any]) -> str:
     command = args["command"]
-    refusal = _tests_block_commit(command)
-    if refusal:
-        return _clip(refusal)
     try:
-        proc = subprocess.run(
-                command,
-            shell=True,
-            cwd=str(ROOT),
-            env=_command_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=COMMAND_TIMEOUT_SEC, **hidden())
+        refusal = _tests_block_commit(command)
+        if refusal:
+            return _clip(refusal)
+        proc = _run(command, _command_env())
+    except _Stopped:
+        return f"止められたので、途中でやめました: {command}"
     except subprocess.TimeoutExpired:
         return f"タイムアウト（{COMMAND_TIMEOUT_SEC}秒）: {command}"
     out = proc.stdout
@@ -176,7 +285,10 @@ READ_ONLY: dict[str, tuple[ToolSpec, ToolFn]] = {
             description="リポジトリ内のファイルを読む。",
             parameters={
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "リポジトリルートからの相対パス"}},
+                "properties": {
+                    "path": {"type": "string", "description": "リポジトリルートからの相対パス"},
+                    "start_line": {"type": "integer", "description": "続きを読むときの、読み始める行"},
+                },
                 "required": ["path"],
             },
         ),
@@ -229,6 +341,22 @@ WRITE: dict[str, tuple[ToolSpec, ToolFn]] = {
             },
         ),
         write_file,
+    ),
+    "edit_file": (
+        ToolSpec(
+            name="edit_file",
+            description="今あるファイルの 1 か所だけを置き換える。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "リポジトリルートからの相対パス"},
+                    "old": {"type": "string", "description": "今ある文字列（1 か所に決まる長さ）"},
+                    "new": {"type": "string"},
+                },
+                "required": ["path", "old", "new"],
+            },
+        ),
+        edit_file,
     ),
 }
 

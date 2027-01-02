@@ -39,14 +39,35 @@ SetCompressor /SOLID lzma
 
 Var OLD
 
+; 開いたままの Company を閉じる。動いている python.exe と DLL は、消すことも上書きもできない。
+; 閉じるのは、この場所の python の処理だけ（ほかの Python は触らない）。先にウィンドウを閉じ、5 秒で終わらなければ止める。
+; 場所は環境変数で渡す（パスの中の記号が、命令の一部として読まれないように）
+!macro CloseCompany
+  System::Call 'kernel32::SetEnvironmentVariable(t "CO_PY", t "$INSTDIR\python\")'
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$p = @(Get-Process python,pythonw -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$env:CO_PY, 'OrdinalIgnoreCase') }); $$p | ForEach-Object { [void]$$_.CloseMainWindow() }; if ($$p) { $$p | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $$p | Where-Object { -not $$_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }"`
+  Pop $0
+!macroend
+
 Section "Install"
+  ; 使用中のファイルが残っていれば、何も消さないうちに止める（途中まで消すと、前の版も動かなくなる）。
+  ; ディレクトリの名前は、中のファイルが使われている間は替えられないので、替えられるかで見分ける
+  !insertmacro CloseCompany
+  again:
+  RMDir /r "$INSTDIR\python.old"
+  IfFileExists "$INSTDIR\python\*.*" 0 closed
+  ClearErrors
+  Rename "$INSTDIR\python" "$INSTDIR\python.old"
+  IfErrors 0 closed
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Company がまだ動いているので、入れ替えられません。$\r$\nCompany を閉じてから「再試行」を押してください。" /SD IDCANCEL IDRETRY again
+    Abort "Company が動いているので、何も変えずにやめました"
+  closed:
   ; 更新のとき、前のプログラムを先に消す（消したファイルが残って古いまま読まれないように）
   RMDir /r "$INSTDIR\company"
   RMDir /r "$INSTDIR\ui"
   RMDir /r "$INSTDIR\agents"
   RMDir /r "$INSTDIR\product"
   RMDir /r "$INSTDIR\docs"
-  RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\python.old"
   SetOutPath "$INSTDIR"
   File /r "${SRC}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -104,6 +125,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CloseCompany
   ; 入れた所は丸ごと消す（__pycache__ など起動で出来た物も残さない）。名前が違う所に入れたときは、入れた物だけを消す
   RMDir /r "$INSTDIR\company"
   RMDir /r "$INSTDIR\ui"

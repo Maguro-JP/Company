@@ -18,14 +18,17 @@ import json
 import random
 import re
 import subprocess
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .proc import hidden
 from .config import DATA_DIR, ROOT
 
 IDEAS_PATH = DATA_DIR / "ideas.jsonl"
+_LOCK = threading.Lock()
 
 ASPECTS = ["順番", "待ち時間", "失敗したときの扱い", "最初の 1 分", "片付け", "見え方", "手数", "記録の残り方", "人に渡すところ", "止め方"]
 OPERATIONS = ["半分にする", "逆の順でやる", "1 つにまとめる", "2 つに分ける", "自動にする", "人に見せる形にする", "先に済ませておく", "やめてみる"]
@@ -35,24 +38,48 @@ QUESTIONS = ["なぜ今の形なのか", "無くしたら誰が困るのか", "1
 
 # ---------------------------------------------------------------- 保存
 
-def _load(path: Path | None = None) -> list[dict[str, Any]]:
+def _read(path: Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """溜めた案と、案として読めない行。"""
     path = path or IDEAS_PATH
     if not path.exists():
-        return []
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
+        return [], []
+    rows, broken = [], []
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
             continue
-    return out
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        if isinstance(row, dict) and "id" in row:
+            rows.append(row)
+        else:
+            broken.append(line)
+    return rows, broken
 
 
-def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
+def _load(path: Path | None = None) -> list[dict[str, Any]]:
+    return _read(path)[0]
+
+
+@contextmanager
+def editing(path: Path | None = None) -> Iterator[list[dict[str, Any]]]:
+    """溜めた案を書き換える。読んでから書くまでロックを持つので、中で外の相手を呼ばない（待つ間に、評価と採用が止まる）。
+
+    読めない行は、そのまま書き戻す。捨てると、手で直し損ねた案が、次の評価や採用で消える。"""
+    with _LOCK:
+        rows, broken = _read(path)
+        before = json.dumps(rows)
+        yield rows
+        if json.dumps(rows) != before:
+            _save(rows, path, broken)
+
+
+def _save(rows: list[dict[str, Any]], path: Path | None = None, broken: list[str] | None = None) -> None:
     path = path or IDEAS_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    tmp.write_text("".join(line + "\n" for line in (*(json.dumps(r, ensure_ascii=False) for r in rows), *(broken or ()))), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -173,39 +200,39 @@ def from_ideaman(n: int = 2) -> list[dict[str, Any]]:
 
 def generate(count: int = 5, path: Path | None = None, use_ideaman: bool = True, seed: int | None = None) -> dict[str, Any]:
     """案を count 件ほど出して溜める。出どころの内訳も返す。"""
-    rows = _load(path)
     made: list[dict[str, Any]] = []
-    if use_ideaman:
-        for item in from_ideaman(min(2, count)):
+    # 時間のかかる物を先に集める。溜めた案を読んだあとに待つと、その間の評価と採用を古い中身で上書きする
+    received = from_ideaman(min(2, count)) if use_ideaman else []
+    noticed = insights()
+    mats = materials()
+    rng = random.Random(seed)
+    with editing(path) as rows:
+        for item in received:
             r = _add(rows, item["text"], "提案", "IDEAMAN", ideaman_id=item.get("ideaman_id"))
             if r:
                 made.append(r)
-    for text, role in insights():
-        if len(made) >= count:
-            break
-        r = _add(rows, text, "提案", "気づき", role=role)
-        if r:
-            made.append(r)
-    rng = random.Random(seed)
-    mats = materials()
-    tries = 0
-    while len(made) < count and tries < count * 6:
-        tries += 1
-        text, kind = spark(mats, rng)
-        r = _add(rows, text, kind, "着想", role="ceo")
-        if r:
-            made.append(r)
-    _save(rows, path)
+        for text, role in noticed:
+            if len(made) >= count:
+                break
+            r = _add(rows, text, "提案", "気づき", role=role)
+            if r:
+                made.append(r)
+        tries = 0
+        while len(made) < count and tries < count * 6:
+            tries += 1
+            text, kind = spark(mats, rng)
+            r = _add(rows, text, kind, "着想", role="ceo")
+            if r:
+                made.append(r)
     return {"made": made, "sources": sorted({m["source"] for m in made})}
 
 
 def rate(idea_id: str, score: int, path: Path | None = None) -> dict[str, Any]:
-    rows = _load(path)
-    row = next((r for r in rows if r["id"] == idea_id), None)
-    if not row:
-        return {"error": "その案はありません"}
-    row["score"] = max(-1, min(1, int(score)))
-    _save(rows, path)
+    with editing(path) as rows:
+        row = next((r for r in rows if r["id"] == idea_id), None)
+        if not row:
+            return {"error": "その案はありません"}
+        row["score"] = max(-1, min(1, int(score)))
     if row.get("source") == "IDEAMAN" and row.get("ideaman_id") is not None:
         p = _ideaman()
         if p:
@@ -215,18 +242,20 @@ def rate(idea_id: str, score: int, path: Path | None = None) -> dict[str, Any]:
                 row["returned"] = True
             except Exception:  # noqa: BLE001
                 row["returned"] = False
-            # returned は上の _save より後に決まる。保存し直さないとファイルに残らなかった
-            _save(rows, path)
+            # returned は上の保存より後に決まる。保存し直さないとファイルに残らなかった
+            with editing(path) as rows:
+                for r in rows:
+                    if r["id"] == idea_id:
+                        r["returned"] = row["returned"]
     return row
 
 
 def adopt(idea_id: str, path: Path | None = None) -> dict[str, Any]:
     """案を採用し、役職への指示の文にして返す。"""
-    rows = _load(path)
-    row = next((r for r in rows if r["id"] == idea_id), None)
-    if not row:
-        return {"error": "その案はありません"}
-    row["status"] = "adopted"
-    _save(rows, path)
+    with editing(path) as rows:
+        row = next((r for r in rows if r["id"] == idea_id), None)
+        if not row:
+            return {"error": "その案はありません"}
+        row["status"] = "adopted"
     instruction = row["text"] if row["kind"] == "提案" else f"次の問いを考え、答えを 3 行以内で書いてください。{row['text']}"
     return {"id": idea_id, "instruction": instruction, "role": row.get("role") or "ceo"}

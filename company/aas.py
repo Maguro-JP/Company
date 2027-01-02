@@ -8,15 +8,43 @@ AdaptiveAIStudio は画面の本体（/api/send）に依頼を受け取り、出
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
 import time
 import urllib.error
 import urllib.request
 from typing import Any
 
-from .providers import ProviderError, ToolCall, ToolSpec, Turn
+from . import net
+from .providers import KIND_TEXT, ProviderError, ToolCall, ToolSpec, Turn, classify_http_error, explain_network_error, read_reply
 
 DEFAULT_URL = "http://127.0.0.1:4174"
+
+# AdaptiveAIStudio の終わり方（src/agent/loop.ts の finished、src/core/session.ts の settled）のうち、completed でないもの
+UNFINISHED_TEXT = {
+    "maxTurns": "往復の上限に達しました",
+    "noProgress": "作業が進まなくなりました",
+    "aborted": "途中で止められました",
+    "failed": "失敗しました",
+    "error": "始められませんでした",
+}
+
+
+def _lost(what: str, exc: BaseException) -> ProviderError:
+    """受け付けたあとで連絡が途絶えた。切れたなら相手はもう働いていないので、やり直せる種類（unavailable）にする。
+    黙っているだけなら、相手はまだ働いているかもしれない。同じ依頼を 2 回させないように、やり直さない種類のままにする。"""
+    if isinstance(exc, TimeoutError):
+        return ProviderError(f"{what}から返事がありません（時間切れ）。相手はまだ作業しているかもしれないので、同じ依頼は送り直しません。画面で様子を確かめてください。")
+    return ProviderError(f"{what}が途中で切れました: {explain_network_error(exc)}", "unavailable")
+
+
+def _unfinished(reason: str, detail: str) -> ProviderError:
+    """向こうが「終わっていない」と言った回。種類は、detail の先頭の「種類: 文」（向こうの errors.ts。分け方はこちらと同じ）から取る。"""
+    head = re.match(r"(\w+): ", detail)
+    kind = head.group(1) if head and head.group(1) in KIND_TEXT else "invalid_request"
+    why = UNFINISHED_TEXT.get(reason, reason)
+    return ProviderError(f"AdaptiveAIStudio が最後まで終えていません。{why}" + (f": {detail}" if detail else ""), kind)
 
 
 def _json(url: str, payload: dict | None = None, timeout: float = 30) -> tuple[int, dict]:
@@ -24,9 +52,9 @@ def _json(url: str, payload: dict | None = None, timeout: float = 30) -> tuple[i
     req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8")
-            return resp.status, (json.loads(body) if body else {})
+        with net.urlopen(req, timeout=timeout) as resp:
+            body = resp.read()
+            return resp.status, (read_reply(url, body) if body else {})
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         try:
@@ -36,8 +64,11 @@ def _json(url: str, payload: dict | None = None, timeout: float = 30) -> tuple[i
     except urllib.error.URLError as exc:
         raise ProviderError(
             f"AdaptiveAIStudio に接続できません（{url}）: {exc.reason}。"
-            "`npm run ui` か start.cmd で起動しているか確認してください。"
+            "`npm run ui` か start.cmd で起動しているか確認してください。",
+            "unavailable",
         ) from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise _lost(f"AdaptiveAIStudio（{url}）", exc) from exc
 
 
 class AasProvider:
@@ -53,7 +84,7 @@ class AasProvider:
     def list_models(self) -> list[str]:
         status, state = _json(f"{self.base_url}/api/state")
         if status != 200:
-            raise ProviderError(f"AdaptiveAIStudio の状態を読めません（HTTP {status}）")
+            raise ProviderError(f"AdaptiveAIStudio の状態を読めません（HTTP {status}）", classify_http_error(status, str(state)))
         # どのモデルを使うかは向こうの自動操縦が決める。こちらは「向こうに任せる」1つだけを出す
         name = (state.get("model") or state.get("candidate") or "自動（AdaptiveAIStudio が選ぶ）")
         return [str(name)]
@@ -74,13 +105,13 @@ class AasProvider:
         seq = self._events_seq()
         status, ack = _json(f"{self.base_url}/api/send", {"text": text}, timeout=120)
         if status == 503:
-            raise ProviderError(f"AdaptiveAIStudio が受け付けませんでした: {ack.get('error', '')}")
+            raise ProviderError(f"AdaptiveAIStudio が受け付けませんでした: {ack.get('error', '')}", "unavailable")
         if status not in (200, 202):
-            raise ProviderError(f"AdaptiveAIStudio への送信に失敗しました（HTTP {status}）: {ack.get('error', ack)}")
+            raise ProviderError(f"AdaptiveAIStudio への送信に失敗しました（HTTP {status}）: {ack.get('error', ack)}", classify_http_error(status, str(ack)))
         conversation = ack.get("conversationId")
 
-        reply = self._collect(conversation, seq)
-        return Turn(text=reply.strip(), tool_calls=[], assistant_message={"role": "assistant", "content": reply.strip()})
+        reply, cut = self._collect(conversation, seq)
+        return Turn(text=reply.strip(), tool_calls=[], assistant_message={"role": "assistant", "content": reply.strip()}, cut=cut)
 
     def _events_seq(self) -> int:
         try:
@@ -89,15 +120,26 @@ class AasProvider:
         except (ProviderError, ValueError, TypeError):
             return 0
 
-    def _collect(self, conversation: str | None, since: int) -> str:
-        """/api/events を読み、この会話の busy:false が来るまでの text を集める。"""
+    def _collect(self, conversation: str | None, since: int) -> tuple[str, bool]:
+        """/api/events を読み、この会話の busy:false が来るまでの text を集める。2 つ目は、出力の上限で切れた返事か。
+
+        最後まで書けた返事だけを返す。流れが切れた回と、向こうが終わっていないと言った回は、途中までの文を答えにせず失敗にする。"""
         url = f"{self.base_url}/api/events?since={since}"
         req = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
         deadline = time.time() + self.timeout
         text: list[str] = []
-        started = False
+        started = settled = False
+        reason = detail = trouble = ""  # 向こうが言った終わり方と、その理由。trouble は、終わり方を言わずに落ちたときの理由
+
+        def finish() -> tuple[str, bool]:
+            if reason == "completed" or not (reason or trouble):  # 終わり方を言わない古い版は、busy:false を終わりとする
+                return "".join(text), False
+            if reason == "noProgress" and "出力の上限で切れ" in detail:
+                return "".join(text), True
+            raise _unfinished(reason or "error", detail or trouble)
+
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with net.urlopen(req, timeout=60) as resp:
                 buf = b""
                 while time.time() < deadline:
                     chunk = resp.readline()
@@ -119,18 +161,29 @@ class AasProvider:
                             if ev.get("busy"):
                                 started = True
                             elif started or text:
-                                return "".join(text)
+                                return finish()
                         elif ev.get("type") == "session":
                             inner = ev.get("event") or {}
                             if inner.get("type") == "text" and isinstance(inner.get("delta"), str):
                                 text.append(inner["delta"])
+                            elif inner.get("type") in ("finished", "settled"):  # settled が最後に来て、確かめまで含めた終わり方を言う
+                                reason = str(inner.get("reason") or "")
+                                settled = inner["type"] == "settled"
+                                detail = str(inner.get("detail") or (detail if settled else ""))
+                            elif inner.get("type") == "log" and inner.get("level") == "error":
+                                trouble = str(inner.get("text") or "")
                             elif inner.get("type") == "failed":
-                                raise ProviderError(f"AdaptiveAIStudio 側で失敗しました: {(inner.get('error') or {}).get('message', '')}")
+                                error = inner.get("error") or {}
+                                raise ProviderError(f"AdaptiveAIStudio 側で失敗しました: {error.get('message', '')}",
+                                                    str(error.get("kind") or "invalid_request"))
                         elif ev.get("type") == "log" and ev.get("level") == "error":
-                            text.append(f"\n[AdaptiveAIStudio] {ev.get('text', '')}")
+                            trouble = str(ev.get("text") or "")
+                            text.append(f"\n[AdaptiveAIStudio] {trouble}")
                     buf = b""
-        except urllib.error.URLError as exc:
-            raise ProviderError(f"AdaptiveAIStudio の出来事の流れが切れました: {exc.reason}") from exc
-        if not text:
-            raise ProviderError("AdaptiveAIStudio から返事が来ませんでした（時間切れ）")
-        return "".join(text)
+        except (OSError, http.client.HTTPException) as exc:  # URLError も OSError
+            raise _lost("AdaptiveAIStudio の出来事の流れ", getattr(exc, "reason", exc)) from exc
+        if settled:  # 最後の終わり方まで届いていれば、busy:false の前に切れても結末は分かっている
+            return finish()
+        if time.time() >= deadline:
+            raise _lost("AdaptiveAIStudio の出来事の流れ", TimeoutError("timed out"))
+        raise ProviderError("AdaptiveAIStudio の返事が、終わりの合図の前に途中で切れました。" + trouble, "unavailable")

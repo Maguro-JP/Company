@@ -22,7 +22,7 @@ from typing import Any
 
 import yaml
 
-from . import paths
+from . import net, paths
 from .config import DATA_DIR
 
 GENERATED_PATH = DATA_DIR / "org.generated.yaml"
@@ -54,7 +54,7 @@ def _get(url: str, token: str = "") -> list[dict[str, Any]]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with net.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

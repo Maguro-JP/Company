@@ -230,6 +230,49 @@ class RefreshBundledTest(unittest.TestCase):
         self.assertEqual(r["removed"], 1)
         self.assertFalse((self.ws / "product" / "a.py").exists())
 
+    def _write_known(self) -> None:
+        """空のファイル（product/tests/.gitkeep）も配っているので、本物の表と同じく空のハッシュも入れる。"""
+        (self.app / "company").mkdir(exist_ok=True)
+        (self.app / "company" / "known_bundled.txt").write_text(
+            "\n".join(self._known(migrate.content_hash(b""))), encoding="utf-8")
+
+    def test_restart_keeps_files_made_in_the_workspace(self):
+        """社員やオーナーが作った物は、中身が配った物と同じ（空、同梱物の写し）でも消さない。"""
+        self._write_known()
+        empty, copied = self.ws / "product" / "__init__.py", self.ws / "product" / "copy.py"
+        empty.write_bytes(b"")
+        shutil.copy2(self.ws / "product" / "a.py", copied)
+        migrate.ensure_workspace(self.app, self.ws)
+        self.assertTrue(empty.exists())
+        self.assertTrue(copied.exists())
+
+    def test_first_start_after_an_older_version_keeps_empty_files(self):
+        """置いた物の記録が無い、前の版の作業場。空のファイルは残し、同梱から消えた物は今までどおり消す。"""
+        self._write_known()
+        (self.ws / "data" / "bundled.json").unlink(missing_ok=True)
+        (self.ws / "product" / "__init__.py").write_bytes(b"")
+        (self.app / "product" / "a.py").unlink()
+        migrate.ensure_workspace(self.app, self.ws)
+        self.assertTrue((self.ws / "product" / "__init__.py").exists())
+        self.assertFalse((self.ws / "product" / "a.py").exists())
+
+    def test_deleted_bundled_file_stays_deleted_and_new_one_is_added(self):
+        """消した同梱物は、起動し直しても戻さない。新しい版で増えた物は足す。会社の設定は無いと開けないので戻す。"""
+        (self.ws / "product" / "a.py").unlink()
+        (self.ws / "company.yaml").unlink()
+        (self.app / "product" / "b.py").write_text("print(3)\n", encoding="utf-8")
+        for _ in range(2):
+            migrate.ensure_workspace(self.app, self.ws)
+            self.assertFalse((self.ws / "product" / "a.py").exists())
+            self.assertTrue((self.ws / "product" / "b.py").exists())
+            self.assertTrue((self.ws / "company.yaml").exists())
+
+    def test_broken_record_does_not_stop_the_start(self):
+        for broken in ("{", "3", "[1, null]"):
+            (self.ws / "data" / "bundled.json").write_text(broken, encoding="utf-8")
+            migrate.ensure_workspace(self.app, self.ws)
+            self.assertTrue((self.ws / "product" / "a.py").exists())
+
     def test_without_known_table_nothing_changes(self):
         (self.app / "company.yaml").write_text("name: new\n", encoding="utf-8")
         self.assertEqual(migrate.refresh_bundled(self.app, self.ws, set())["updated"], 0)

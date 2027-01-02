@@ -81,8 +81,9 @@ KEY_IGNORE = (*(f"data/{name}" for name in KEY_FILES), "data/*.tmp", ".env")
 # 後ろは、リポジトリの .gitignore にある記録と、配布版だけにできる物
 WORKSPACE_IGNORE = (
     *KEY_IGNORE, "data/models/", "data/runs.csv", "data/org.generated.yaml", "data/repos.json", "data/runs/",
-    "data/ideas.jsonl", "data/tasks.json", "data/watches.json", "data/trash/", "data/janitor.json", "data/guard.json",
-    "logs/", "updates/", "__pycache__/", "*.pyc", "migrate.log")
+    "data/ideas.jsonl", "data/tasks.json", "data/task_links_seen.json", "data/watches.json", "data/trash/", "data/janitor.json",
+    "data/guard.json", "data/bundled.json", "logs/", "updates/", "__pycache__/", "*.pyc", "migrate.log")
+BUNDLED_RECORD = "data/bundled.json"   # 作業場に置いた同梱物の名前（company/migrate.py が書く）
 KEY_FILE_REFUSAL = "鍵を持つファイルなので、中身は返しません"
 
 

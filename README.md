@@ -14,7 +14,7 @@ Windows のアプリウィンドウ（またはブラウザ）から操作する
 | 置き場 | 中身 | 更新のとき |
 |---|---|---|
 | `C:\Program Files\Company\` | プログラム（company、ui、同梱の Python、app.py） | 丸ごと置き換える。書き換えない |
-| `C:\ProgramData\Company\` | 作業場（company.yaml、agents、product、docs、data）。AI がここを書き換え、git のリポジトリとして履歴を持つ | 残す。新しい版で増えたファイルを足し、手を入れていない同梱物（会社の形、役職の指示など）は新しい版に替える。直した物は触らない（`company/migrate.py`、配った版の表は `company/known_bundled.txt`） |
+| `C:\ProgramData\Company\` | 作業場（company.yaml、agents、product、docs、data）。AI がここを書き換え、git のリポジトリとして履歴を持つ | 残す。新しい版で増えたファイルを足し、手を入れていない同梱物（会社の形、役職の指示など）は新しい版に替える。直した物と自分で作った物は触らず、消した同梱物は戻さない（`company.yaml` だけは戻す。`company/migrate.py`、配った版の表は `company/known_bundled.txt`） |
 | `C:\LLM\gguf\` | 言葉の模型。自作のアプリどうしで共有する | 残す。アンインストールでも消さない |
 
 作業場を ProgramData に置くのは、利用者名が全角だと AppData の道で llama.cpp が模型を開けないため。
@@ -33,7 +33,9 @@ PC の Company の「会社」の画面で「📱 スマホをつなぐ」を押
 PC の画面に出た 6 桁の数字を 1 回入れると、スマホから依頼（種類・優先度・夜に回す）を積めて、進み具合と結果が見える。
 アプリを入れずに、スマホのブラウザで PC の画面に出た番地を開いても同じことができる。
 
-スマホに開く口は、ボタンを押したときだけ家の中のネットワークに開く。スマホからできるのは依頼を積むことと進み具合を見ることだけで、
+スマホに開く口は、ボタンを押したときだけ家の中のネットワークに開く。
+開けたままアプリを起動し直すと、つないだスマホがあるときはまた開く。「閉じる」を押すか、つないだスマホを忘れると、次の起動では開かない。
+スマホからできるのは依頼を積むことと進み具合を見ることだけで、
 設定・鍵・道具には届かない（`company/phone.py`）。アプリは PC のページを開くだけの殻で、家の中の番地にしかつながない（`android/`）。
 `android/build.sh` が Gradle を使わずに SDK の道具で組み、`setup.yml` の `android` のジョブがエミュレーターに入れて、
 つないで依頼を 1 件積むところまで見てから Release に置く（`android/e2e.py`）。
@@ -194,7 +196,7 @@ company/mcp_http.py  MCP（Streamable HTTP）の口。AdaptiveAIStudio がここ
 company/aas.py       AdaptiveAIStudio をモデルとして使うプロバイダ
 company/gemini.py    Google AI Studio 連携。Gemini プロバイダと、Gemini 側に渡す会社の関数定義
 company/gemini_bridge.py  Gemini と会話して会社を操作するブリッジ
-company/tools.py     エージェントのツール。read_file / write_file / list_files / run_command
+company/tools.py     エージェントのツール。read_file / write_file / edit_file / list_files / run_command
 company/loop.py      ツール呼び出しループ。プロバイダ非依存
 company/runner.py    サイクルの組み立て、設定の永続化、実行中ランの管理
 company/notify.py    ランの終わりを Webhook（Slack / Discord）に1通知らせる
@@ -219,7 +221,7 @@ data/decisions/      review サイクルの記録
 data/runs.csv        役職ごとの実行の実績（ターン・トークン・終了理由）。review の共有コンテキストに直近分が載る
 ```
 
-実装系の役職（builder / cto / cmo）だけ `write_file` と `run_command` を持つ。確認系（ceo / cfo / ops）は
+実装系の役職（builder / cto / cmo）だけ `write_file`・`edit_file`・`run_command` を持つ。確認系（ceo / cfo / ops）は
 読み取りの道具のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
 
 ツールは全てリポジトリ内に閉じる。外のパスを指定するとエラーが返り、モデルはそれを見て別の手を打つ。

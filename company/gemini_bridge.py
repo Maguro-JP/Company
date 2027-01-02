@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from . import net
 from .gemini import BASE_URL, COMPANY_FUNCTIONS, ProviderError, _request
 
 # Windows のコンソールは cp1252 のことがあり、矢印や日本語を出すと UnicodeEncodeError で落ちる
@@ -39,7 +40,7 @@ def call_company(app_url: str, name: str, args: dict[str, Any]) -> dict[str, Any
         headers={"Content-Type": "application/json"}, method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with net.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.URLError as exc:
         raise SystemExit(f"アプリに接続できません（{app_url}）。先に `python app.py` を起動してください。{exc.reason}") from exc
@@ -76,8 +77,8 @@ def main(argv: list[str] | None = None) -> int:
             from .runner import load_settings  # noqa: PLC0415
             s = load_settings()
             api_key = s.get("api_key", "") if s.get("provider") == "gemini" else ""
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"アプリの設定を読めませんでした: {exc!r}", file=sys.stderr)
     if not api_key:
         print("GEMINI_API_KEY を設定するか、アプリの「設定」で AI Studio のキーを保存してください。", file=sys.stderr)
         return 1

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import guard, janitor, monitor, paths, runner, task_links, tasks
@@ -140,6 +141,8 @@ EVENT_TYPES_FOR_SUMMARY = ("text", "tool_call", "status", "error", "role_start",
 
 
 def read_repo_file(path: str) -> dict[str, Any]:
+    if "\0" in path:
+        return {"error": "ファイルの名前に使えない文字が入っています"}
     target = (ROOT / path).resolve()
     try:
         target.relative_to(ROOT.resolve())
@@ -152,9 +155,40 @@ def read_repo_file(path: str) -> dict[str, Any]:
     return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
 
 
+TYPE_TEXT = {"string": "文字", "integer": "整数", "boolean": "true か false"}
+
+
+def fit_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """道具の定義にある型に合わせる。直せる値（数を文字で、文字を数で）は直し、直せない値は ValueError で何が違うかを言う。
+    null は省略と同じに扱う。定義に無い引数は、そのまま通す。"""
+    known = next((f["parameters"].get("properties", {}) for f in FUNCTIONS if f["name"] == name), {})
+    out = {}
+    for key, value in args.items():
+        if value is None:
+            continue
+        kind = known.get(key, {}).get("type")
+        if kind == "string" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)
+        elif kind == "integer" and isinstance(value, float) and value.is_integer():
+            value = int(value)
+        elif kind == "integer" and isinstance(value, str) and re.fullmatch(r"\s*-?\d{1,9}\s*", value):
+            value = int(value)
+        elif kind == "boolean" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            value = value.strip().lower() == "true"
+        fits = {"string": isinstance(value, str), "integer": isinstance(value, int) and not isinstance(value, bool),
+                "boolean": isinstance(value, bool) or value in (0, 1)}
+        if kind in fits and not fits[kind]:
+            raise ValueError(f"{key} は{TYPE_TEXT[kind]}で渡してください")
+        out[key] = value
+    return out
+
+
 def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """関数名と引数で会社を操作する。失敗は例外ではなく {"error": ...} で返す（外の相手に伝えるため）。"""
+    if not isinstance(name, str):
+        return {"error": "関数の名前は文字で渡してください"}
     try:
+        args = fit_args(name, args)
         if name == "list_roles":
             return {"roles": runner.list_roles(), "cadences": load_config().raw.get("cadence", {})}
         if name == "start_cycle":

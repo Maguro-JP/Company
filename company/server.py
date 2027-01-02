@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
+from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,7 +28,18 @@ from .providers import ProviderError, answer_check, make_provider, provider_cata
 
 UI_DIR = paths.APP_ROOT / "ui"   # 画面はプログラム側。作業場（ROOT）ではない
 
-app = FastAPI(title="Company", docs_url=None, redoc_url=None)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """起動したら、社員の勤務と、開けてあったスマホの口を動かし始める。"""
+    from . import phone, workday  # noqa: PLC0415
+    workday.WORKDAY.start()
+    phone.reopen()
+    yield
+
+
+app = FastAPI(title="Company", docs_url=None, redoc_url=None, lifespan=_lifespan)
 app.add_middleware(localonly.LocalOnly)   # 別のサイトのスクリプトと、名前を向け直す手口から /api と /mcp を守る
 app.include_router(mcp_http.router)
 # キャラクターの絵とアイコン。画面は依存なしの 1 ファイルだが、絵だけは別に置く（HTML に埋めると 1 MB を超える）
@@ -34,6 +47,12 @@ app.mount("/characters", StaticFiles(directory=UI_DIR / "characters"), name="cha
 app.mount("/icon", StaticFiles(directory=UI_DIR / "icon"), name="icon")
 if (UI_DIR / "staff").is_dir():
     app.mount("/staff", StaticFiles(directory=UI_DIR / "staff"), name="staff")
+
+
+@app.exception_handler(Exception)
+def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+    """拾っていない失敗も、英語の Internal Server Error ではなく、画面がそのまま出せる文にする。中身は uvicorn が記録に残す。"""
+    return JSONResponse({"detail": f"会社の中で失敗しました（{type(exc).__name__}）。くわしくは作業場の logs/app.log を見てください"}, status_code=500)
 
 
 @app.get("/")
@@ -86,13 +105,19 @@ async def api_voice_listen(body: dict[str, Any] | None = None) -> dict[str, Any]
     """マイクから 1 回分を聞き取る。認識は別のスレッドで行い、画面は待てる。"""
     import asyncio  # noqa: PLC0415
     from . import voice  # noqa: PLC0415
-    seconds = int((body or {}).get("seconds") or 15)
+    try:
+        seconds = int((body or {}).get("seconds") or 15)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(400, "seconds は秒の数で渡してください") from exc
     return await asyncio.to_thread(voice.listen, seconds)
 
 
 @app.post("/api/settings")
 def update_settings(patch: SettingsPatch) -> dict[str, Any]:
-    runner.save_settings(patch.model_dump(exclude_none=True))
+    try:
+        runner.save_settings(patch.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return runner.public_settings()
 
 
@@ -109,12 +134,6 @@ def api_hardware() -> dict[str, Any]:
     return {**hardware.status(ctx), "recommended": local_llm.recommended(ctx), "plan": dict(local_llm.LAST_PLAN)}
 
 
-@app.on_event("startup")
-def _start_workday() -> None:
-    from . import workday  # noqa: PLC0415
-    workday.WORKDAY.start()
-
-
 @app.get("/api/workday")
 def get_workday() -> dict[str, Any]:
     from . import workday  # noqa: PLC0415
@@ -124,10 +143,9 @@ def get_workday() -> dict[str, Any]:
 @app.post("/api/workday")
 def set_workday(body: dict[str, Any]) -> dict[str, Any]:
     from . import workday  # noqa: PLC0415
-    if "enabled" in body:
-        workday.WORKDAY.enabled = bool(body["enabled"])
-    if "night_enabled" in body:
-        workday.WORKDAY.night_enabled = bool(body["night_enabled"])
+    shift = {key: bool(body[key]) for key in ("enabled", "night_enabled") if key in body}
+    if shift:
+        workday.WORKDAY.set_shift(**shift)
     return workday.WORKDAY.status()
 
 
@@ -177,7 +195,10 @@ def post_phone(body: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/watches")
 def get_watches() -> dict[str, Any]:
     from . import monitor  # noqa: PLC0415
-    return {"watches": monitor.listing()}
+    try:
+        return {"watches": monitor.listing(strict=True)}
+    except monitor.WatchesReadError as exc:   # 0 件に見せると、監視が消えたように見える
+        return {"watches": [], "unreadable": str(exc)}
 
 
 @app.post("/api/watches")
@@ -511,6 +532,8 @@ def events(run_id: str) -> StreamingResponse:
 
 @app.get("/api/files/{path:path}")
 def read_repo_file(path: str) -> dict[str, Any]:
+    if "\0" in path:
+        raise HTTPException(400, "ファイルの名前に使えない文字が入っています")
     target = (ROOT / path).resolve()
     try:
         target.relative_to(ROOT.resolve())
@@ -551,10 +574,10 @@ def update_apply() -> dict[str, Any]:
         return {"current": updater.current(), "newer": None}
     try:
         path = updater.download(found["setup"], digest=found.get("digest"))
-        updater.launch(path)
+        started = updater.launch(path)
     except Exception as exc:
         raise HTTPException(500, f"更新を取れませんでした: {exc}") from exc
-    return {"current": updater.current(), "newer": found, "setup": str(path),
+    return {"current": updater.current(), "newer": found, "setup": str(path), "started": started,
             "verified": bool(updater.LAST_DOWNLOAD.get("verified"))}
 
 
@@ -569,7 +592,7 @@ def update_apply() -> dict[str, Any]:
 def partners_list() -> dict[str, Any]:
     """相手ごとに生きているかを短く見る。落ちている相手は理由つきで出す。"""
     return {"partners": [partners.probe(p) for p in partners.load()],
-            "file": str(partners.PARTNERS_FILE)}
+            "file": str(partners.PARTNERS_FILE), "register_error": partners.REGISTER_ERROR["text"]}
 
 
 @app.get("/api/staff")

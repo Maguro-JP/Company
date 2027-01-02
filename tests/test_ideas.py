@@ -1,3 +1,5 @@
+"""社員が案を出して選ぶ仕組みの検証。"""
+
 import os as _os
 import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
@@ -77,6 +79,26 @@ class IdeasTest(unittest.TestCase):
     def test_unknown_id(self):
         self.assertIn("error", ideas.rate("nope", 1, path=self.path))
         self.assertIn("error", ideas.adopt("nope", path=self.path))
+
+    def test_changes_made_while_generating_are_kept(self):
+        ideas._save([{"id": "a", "text": "案。", "kind": "提案", "status": "new", "score": 0}], self.path)
+
+        def slow(n):
+            ideas.adopt("a", path=self.path)   # 案を待っている間に、オーナーが採用した
+            return []
+        with mock.patch.object(ideas, "from_ideaman", side_effect=slow):
+            made = ideas.generate(2, path=self.path, seed=1)["made"]
+        rows = ideas._load(self.path)
+        self.assertEqual(rows[0]["status"], "adopted")
+        self.assertEqual(len(rows), 1 + len(made))
+
+    def test_line_that_cannot_be_read_is_not_thrown_away(self):
+        good = json.dumps({"id": "a", "text": "案。", "kind": "提案", "status": "new", "score": 0}, ensure_ascii=False)
+        broken = '{"id": "b", "text": "手で直した案。",}'
+        self.path.write_text(good + "\n" + broken + "\n", encoding="utf-8")
+        ideas.rate("a", 1, path=self.path)
+        self.assertIn(broken, self.path.read_text(encoding="utf-8").splitlines())
+        self.assertEqual([r["score"] for r in ideas._load(self.path)], [1])
 
 
 if __name__ == "__main__":
