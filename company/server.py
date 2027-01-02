@@ -124,10 +124,9 @@ def get_workday() -> dict[str, Any]:
 @app.post("/api/workday")
 def set_workday(body: dict[str, Any]) -> dict[str, Any]:
     from . import workday  # noqa: PLC0415
-    if "enabled" in body:
-        workday.WORKDAY.enabled = bool(body["enabled"])
-    if "night_enabled" in body:
-        workday.WORKDAY.night_enabled = bool(body["night_enabled"])
+    shift = {key: bool(body[key]) for key in ("enabled", "night_enabled") if key in body}
+    if shift:
+        workday.WORKDAY.set_shift(**shift)
     return workday.WORKDAY.status()
 
 

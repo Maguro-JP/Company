@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from company import workday  # noqa: E402
+from company import server, workday  # noqa: E402
 
 
 def at(h, m=0):
@@ -91,6 +91,41 @@ class NextJobTest(unittest.TestCase):
             self.assertEqual(w.status()["run_id"], run.id)
             run.status = "done"
             self.assertIsNone(w.status()["run_id"])
+
+
+class RestartTest(unittest.TestCase):
+    """画面で決めた休業と夜勤なしは、アプリを起動し直しても残る。残らないと、止めたはずの社員が勝手に出勤する（B-042）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(workday.runner, "SETTINGS_PATH", Path(tmp.name) / "settings.json").start()
+        mock.patch.object(workday.tasks, "TASKS_PATH", Path(tmp.name) / "tasks.json").start()
+        mock.patch.object(workday.threading, "Thread").start()   # 常駐は回さない
+
+    def boot(self):
+        """アプリの起動と同じく、新しい勤務を作って始める。"""
+        w = workday.Workday(clock=lambda: at(10))
+        mock.patch.object(workday, "WORKDAY", w).start()
+        w.start()
+        return w
+
+    def test_day_off_and_no_night_survive_a_restart(self):
+        first = self.boot().status()
+        self.assertEqual((first["enabled"], first["night_enabled"]), (True, True))   # 何も決めていなければ出勤する
+        server.set_workday({"enabled": False})
+        server.set_workday({"night_enabled": False})
+        w = self.boot()
+        got = w.status()
+        self.assertEqual((got["enabled"], got["night_enabled"]), (False, False))
+        self.assertIn("休業中", got["state"])   # 最初の見回り（10 分後）を待たずに見せる
+        w.tick()
+        self.assertEqual(w.log, [])
+        server.set_workday({"enabled": True})
+        got = self.boot().status()
+        self.assertEqual((got["enabled"], got["night_enabled"]), (True, False))
+        self.assertNotIn("休業中", got["state"])
 
 
 class CadenceTest(unittest.TestCase):
