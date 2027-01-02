@@ -54,7 +54,8 @@ def read_file(args: dict[str, Any]) -> str:
     if not path.exists():
         return f"ファイルが存在しません: {args['path']}"
     if path.is_dir():
-        return f"ディレクトリです。list_files を使ってください: {args['path']}"
+        # 「list_files を使って」とだけ返すと、小さいモデルは 2 つの道具を往復した（3B の実走）。中を見せて終わらせる
+        return f"ディレクトリなので、中の一覧を返します:\n{list_files({'pattern': args['path']})}"
     if paths.is_key_file(path):
         return f"読みませんでした: {paths.KEY_FILE_REFUSAL}（{args['path']}）"
     return _page(path.read_text(encoding="utf-8", errors="replace"), args.get("start_line"))

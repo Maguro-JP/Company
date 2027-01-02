@@ -254,16 +254,16 @@ def run_loop(
                 except _Stopped:
                     return stopped(turn - 1)
                 except ProviderError as exc2:
-                    emit({"type": "error", "role": role, "text": str(exc2)})
+                    emit({"type": "error", "role": role, "text": str(exc2), "kind": exc2.kind})
                     return LoopResult(final_text, turn, tool_calls_total, usage, "error")
                 if result.text and not result.cut:  # ここでも途中で切れた文は、答えにしない
                     final_text = result.text
                     emit({"type": "text", "role": role, "text": result.text, "turn": turn})
                     emit({"type": "status", "role": role, "text": f"完了（{turn} ターン, {tool_calls_total} ツール呼び出し）"})
                     return LoopResult(final_text, turn, tool_calls_total, usage, "done")
-                emit({"type": "error", "role": role, "text": str(exc)})
+                emit({"type": "error", "role": role, "text": str(exc), "kind": exc.kind})
                 return LoopResult(final_text, turn, tool_calls_total, usage, "error")
-            emit({"type": "error", "role": role, "text": str(exc)})
+            emit({"type": "error", "role": role, "text": str(exc), "kind": exc.kind})
             return LoopResult(final_text, turn, tool_calls_total, usage, "error")
 
         usage["input"] += result.usage.get("input", 0)
@@ -394,13 +394,16 @@ def run_loop(
     if not looping:
         emit({"type": "status", "role": role, "text": f"ターン上限 {max_turns} に達しました"})
     # 道具を呼び続けて答えを出さずにここへ来た（Windows の実走 run 37）。道具を渡さず、答えだけを書かせる。
-    # 途中で前置きを出していても、それは答えではないので必ず書かせる。読めない返事なら、往復の履歴を外してもう一度だけ書かせる
+    # 途中で前置きを出していても、それは答えではないので必ず書かせる。読めない返事なら、往復の履歴を外してもう一度だけ書かせる。
+    # 同じ呼び出しを繰り返していたときは、履歴を見せるとまた呼び出しを書く（3B の実走で毎回）ので、最初から外す
     try:
-        history.append(provider.user_message("道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
-        last = ask(history, [])
-        for k, v in (last.usage or {}).items():
-            usage[k] = usage.get(k, 0) + int(v or 0)
-        if not _is_answer(last):
+        last = None
+        if not looping:
+            history.append(provider.user_message("道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
+            last = ask(history, [])
+            for k, v in (last.usage or {}).items():
+                usage[k] = usage.get(k, 0) + int(v or 0)
+        if last is None or not _is_answer(last):
             last = conclude()
         if _is_answer(last):
             final_text = last.text

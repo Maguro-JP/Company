@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,8 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from . import controls, partners, paths
+
+log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -74,6 +77,8 @@ def handle(message: dict[str, Any]) -> dict[str, Any] | None:
     method = message.get("method")
     req_id = message.get("id")
     params = message.get("params") or {}
+    if not isinstance(params, dict):
+        return _error(req_id, -32602, "params はオブジェクトで渡してください")
     if req_id is None:
         return None  # 通知（notifications/initialized など）。返事は無い
     if method == "initialize":
@@ -89,6 +94,8 @@ def handle(message: dict[str, Any]) -> dict[str, Any] | None:
         return _result(req_id, {"tools": _tools()})
     if method == "tools/call":
         name = params.get("name", "")
+        if not isinstance(name, str):
+            return _error(req_id, -32602, "name は文字で渡してください")
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             return _error(req_id, -32602, "arguments はオブジェクトで渡してください")
@@ -113,7 +120,7 @@ def handle(message: dict[str, Any]) -> dict[str, Any] | None:
 async def mcp_post(request: Request) -> Response:
     try:
         payload = json.loads(await request.body() or b"null")
-    except json.JSONDecodeError:
+    except ValueError:   # JSON でない、UTF-8 でない
         return Response(json.dumps(_error(None, -32700, "JSON として読めません")), status_code=400, media_type="application/json")
 
     session = request.headers.get("mcp-session-id") or ""
@@ -138,8 +145,15 @@ async def mcp_post(request: Request) -> Response:
             _sessions[session] = time.time()   # 使っている物を新しい側に回し、捨てられないようにする
         headers["mcp-session-id"] = session
 
+    def answer(message: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return handle(message)
+        except Exception as exc:  # noqa: BLE001  1 つの道具の失敗を、相手に読める返事にする（理由の無い 500 にしない）
+            log.exception("MCP の %s の途中で落ちました", message.get("method"))
+            return _error(message.get("id"), -32603, f"会社の中で失敗しました: {type(exc).__name__}: {exc}")
+
     def work() -> list[dict[str, Any]]:
-        return [r for r in (handle(m) for m in messages) if r is not None]
+        return [r for r in (answer(m) for m in messages) if r is not None]
 
     replies = await asyncio.get_running_loop().run_in_executor(_pool, work)
     if not replies:

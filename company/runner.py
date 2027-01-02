@@ -153,7 +153,7 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
                 same = str(over.get("provider") or new) == str(prev.get("provider") or old)   # その役職が使うサービスが変わっていないか
                 over = {**over, "api_key": prev.get("api_key", "") if same else ""}
             roles[role] = over
-        patch["roles"] = roles
+        patch["roles"] = _keep_role_extras(roles, was, old, new)
     elif new != old:
         # 役職の鍵で、サービスの指定が無い物は、前の全体のサービスの鍵。新しいサービスには持ち込まない
         roles = {}
@@ -165,9 +165,41 @@ def _keep_secrets(patch: dict[str, Any], current: dict[str, Any]) -> dict[str, A
     return patch
 
 
+def _keep_role_extras(roles: dict[str, Any], was: dict[str, Any], old: str, new: str) -> dict[str, Any]:
+    """画面が送ってくるのは、役職ごとのサービスとモデルだけ。API から入れた、ほかの上書き（鍵、番地、温度、上限）を、
+    画面の保存で消さない。鍵と番地は、その役職のサービスが変わらないときだけ残す。"""
+    out = dict(roles)
+    for role, prev in was.items():
+        if not isinstance(prev, dict):
+            continue
+        over = out.get(role)
+        if over is None:
+            if not prev.get("provider") and not prev.get("model"):   # 画面には出ていないので、送られてこないだけ
+                over = {}
+            else:
+                continue   # 画面で「全体に従う」に戻した
+        if not isinstance(over, dict):
+            continue
+        same = str(over.get("provider") or new) == str(prev.get("provider") or old)
+        keep = {k: v for k, v in prev.items() if k not in over and k not in ("provider", "model") and (same or k not in ("api_key", "base_url"))}
+        if over or keep:
+            out[role] = {**over, **keep}
+    return out
+
+
+def _check_secrets(patch: dict[str, Any]) -> None:
+    """伏せ字の印が混ざった鍵は、画面や API の返事を写しただけの物で、鍵ではない。保存すると、本物の鍵が消える。"""
+    found = [("鍵", patch.get("api_key")), ("通知の URL", patch.get("webhook_url"))]
+    found += [(f"{role} の鍵", over.get("api_key")) for role, over in (patch.get("roles") or {}).items() if isinstance(over, dict)]
+    for label, value in found:
+        if KEPT in str(value or ""):
+            raise ValueError(f"{label}に伏せ字（{KEPT}）が混ざっています。変えるなら全部を打ち直し、変えないなら伏せ字のまま送ってください")
+
+
 def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     settings = load_settings()
     patch = _keep_secrets(patch, settings)
+    _check_secrets(patch)   # 保存済みの印だけの物は、上で元の鍵に戻っている
     for key in DEFAULT_SETTINGS:
         if key in patch:
             settings[key] = patch[key]
@@ -531,7 +563,7 @@ def run_role(
     try:
         provider = make_provider(settings)
     except ProviderError as exc:
-        run.emit({"type": "error", "role": role, "text": str(exc)})
+        run.emit({"type": "error", "role": role, "text": str(exc), "kind": exc.kind})
         return None
 
     tools, dropped = tools_for(settings, can_write, config.autonomy, ctx, instruction or "", agent.instructions)

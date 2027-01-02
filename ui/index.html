@@ -181,6 +181,7 @@
   .composer .row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
   .composer .hint { color: var(--muted); font-size: 12px; }
   .composer .spacer { flex: 1; }
+  .composer .row .btn { white-space: nowrap; flex-shrink: 0; } .composer #workBtn { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #micBtn.on { background: var(--err); color: #fff; border-color: var(--err); animation: pulse 1s ease-in-out infinite; }
 
   /* ---------- 部品 ---------- */
@@ -205,6 +206,7 @@
   .note:empty { display: none; }
   .note.ok { color: var(--ok); border-color: var(--ok); border-style: solid; }
   .ok { color: var(--ok); } .err { color: var(--err); }
+  button.pill { font: inherit; background: none; cursor: pointer; }
   .pill { font-size: 11px; color: var(--muted); padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
   .card h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
@@ -212,9 +214,13 @@
   table.list th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11.5px; padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
   table.list td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
   table.list tr.row { cursor: pointer; } table.list tr.row:hover td { background: var(--panel); } table.list tr.active td { background: var(--panel-2); }
+  table.list tr.row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   table.list .muted { color: var(--muted); }
   .ellipsis { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .twocol { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(0, 1.4fr); min-height: 0; }
+  /* 履歴の表: 結果の列だけを縮めて、ほかの列を切らない。狭いときは、数の細かい列を隠す */
+  #histTable td:nth-child(3) { width: 100%; max-width: 0; min-width: 120px; } #histTable .ellipsis { max-width: none; }
+  @media (max-width: 1200px) { #histTable th:nth-child(4), #histTable td:nth-child(4), #histTable th:nth-child(6), #histTable td:nth-child(6) { display: none; } #histTable td { padding: 8px 6px; } }
   .twocol > * { min-height: 0; overflow: auto; }
   .twocol > .left { border-right: 1px solid var(--border); }
   .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; }
@@ -265,7 +271,9 @@
   @keyframes phead { 0%, 100% { transform: translateY(0) rotate(var(--look)); } 30% { transform: translateY(-1.2px) rotate(calc(var(--look) + 2.4deg)); } 70% { transform: translateY(.6px) rotate(calc(var(--look) - 1.8deg)); } }
   /* 処理を軽くしたいときの切り替え（設定の「詳しい設定」）。既定はどちらも ON */
   body.no-anim *, body.no-anim *::before, body.no-anim *::after, body.no-anim *::backdrop { animation: none !important; transition: none !important; }
-  body.no-chara .stage, body.no-chara .puppet, body.no-chara .nav .ava, body.no-chara .chara .art { display: none !important; }
+  body.no-chara .puppet, body.no-chara .nav .ava, body.no-chara .chara .art, body.no-chara .chara .desk, body.no-chara .chara .fx { display: none !important; }
+  /* 絵を切っても、名前と状態の帯は残す。帯ごと消すと、下の行が 1 つずれて、流れと指示の欄の高さが入れ替わる */
+  body.no-chara .stage { min-height: 0; padding: 40px 16px 8px; }
   @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } .puppet, .bar i { transition: none !important; } }
 
   .partners-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
@@ -319,7 +327,7 @@
     <button data-act="about">Company について <span class="key" id="aboutVersion"></span></button>
   </div></div>
   <span class="spacer"></span>
-  <span class="pill" id="modelPill" title="押すと設定へ">モデル未選択</span>
+  <button type="button" class="pill" id="modelPill" title="押すと設定へ">モデル未選択</button>
 </nav>
 
 <!-- 画面の切り替え -->
@@ -1317,9 +1325,13 @@
     $('histSummary').textContent = rows.length ? `${rows.length} 件。終わった ${rows.filter((r) => r.status === 'done').length}、失敗 ${rows.filter((r) => r.status === 'error').length}` : '';
     $('histTable').querySelector('tbody').innerHTML = rows.map((r) => {
       const result = (r.results || []).map((x) => x.text).join(' / ') || (r.instruction ? `指示: ${r.instruction}` : '');
-      return `<tr class="row ${histSelected === r.id ? 'active' : ''}" data-id="${r.id}"><td class="muted" style="white-space:nowrap">${esc(fmtDate(r.started_at))}</td><td style="white-space:nowrap">${r.kind === 'cycle' ? 'サイクル' : '役職'} ${esc(r.target)}</td><td><span class="dot ${r.status}" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;${r.status === 'done' ? 'background:var(--ok)' : r.status === 'error' ? 'background:var(--err)' : r.status === 'running' ? 'background:var(--accent)' : ''}"></span>${statusText[r.status] || esc(r.status)}<div class="ellipsis muted" title="${esc(result)}">${esc(result)}</div></td><td class="muted">${r.turns ?? ''}</td><td class="muted">${r.usage ? `${r.usage.input} / ${r.usage.output}` : ''}</td><td class="muted">${r.events ?? ''}</td></tr>`;
+      return `<tr class="row ${histSelected === r.id ? 'active' : ''}" data-id="${r.id}" tabindex="0"><td class="muted" style="white-space:nowrap">${esc(fmtDate(r.started_at))}</td><td style="white-space:nowrap">${r.kind === 'cycle' ? 'サイクル' : '役職'} ${esc(r.target)}</td><td><span class="dot ${r.status}" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;${r.status === 'done' ? 'background:var(--ok)' : r.status === 'error' ? 'background:var(--err)' : r.status === 'running' ? 'background:var(--accent)' : ''}"></span>${statusText[r.status] || esc(r.status)}<div class="ellipsis muted" title="${esc(result)}">${esc(result)}</div></td><td class="muted">${r.turns ?? ''}</td><td class="muted">${r.usage ? `${r.usage.input} / ${r.usage.output}` : ''}</td><td class="muted">${r.events ?? ''}</td></tr>`;
     }).join('');
   };
+  // 表の行は、Tab で移って、Enter か Space でも開ける（押したときと同じ）
+  ['histTable', 'delivList'].forEach((id) => $(id).addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr.row')) { e.preventDefault(); e.target.click(); }
+  }));
   $('histTable').addEventListener('click', async (e) => {
     const tr = e.target.closest('tr.row'); if (!tr) return;
     histSelected = tr.dataset.id;
@@ -1349,13 +1361,13 @@
     if (!deliv) return;
     const box = $('delivList');
     if (delivKind === 'decisions') {
-      box.innerHTML = deliv.decisions.length ? `<table class="list"><thead><tr><th>日時</th><th>記録</th><th>大きさ</th></tr></thead><tbody>${deliv.decisions.map((d) => `<tr class="row" data-path="${esc(d.path)}" data-title="${esc(d.title)}"><td class="muted" style="white-space:nowrap">${esc(fmtDate(d.mtime))}</td><td>${esc(d.title)}</td><td class="muted">${d.size.toLocaleString()} 字</td></tr>`).join('')}</tbody></table>`
+      box.innerHTML = deliv.decisions.length ? `<table class="list"><thead><tr><th>日時</th><th>記録</th><th>大きさ</th></tr></thead><tbody>${deliv.decisions.map((d) => `<tr class="row" tabindex="0" data-path="${esc(d.path)}" data-title="${esc(d.title)}"><td class="muted" style="white-space:nowrap">${esc(fmtDate(d.mtime))}</td><td>${esc(d.title)}</td><td class="muted">${d.size.toLocaleString()} 字</td></tr>`).join('')}</tbody></table>`
         : '<div class="empty"><h2>まだ記録がありません</h2><p>サイクルが終わると、役職の報告が 1 つの記録になってここに残ります（data/decisions）。</p></div>';
     } else if (delivKind === 'commits') {
       box.innerHTML = deliv.commits.length ? `<table class="list"><thead><tr><th>日時</th><th>変更</th><th>ファイル</th></tr></thead><tbody>${deliv.commits.map((c) => `<tr><td class="muted" style="white-space:nowrap">${esc(c.date)}</td><td>${esc(c.message)}<div class="muted small">${esc(c.hash)}</div></td><td class="muted small">${c.files.slice(0, 8).map(esc).join('<br>')}${c.files.length > 8 ? `<br>…他 ${c.files.length - 8} 件` : ''}</td></tr>`).join('')}</tbody></table>`
         : '<div class="empty"><h2>変更がありません</h2><p>役職がコミットすると、ここに並びます。</p></div>';
     } else if (delivKind === 'reports') {
-      box.innerHTML = deliv.reports.length ? `<table class="list"><thead><tr><th>更新</th><th>報告</th></tr></thead><tbody>${deliv.reports.map((r) => `<tr class="row" data-path="${esc(r.path)}" data-title="${esc(r.title)}"><td class="muted" style="white-space:nowrap">${esc(fmtDate(r.mtime))}</td><td>${esc(r.path)}</td></tr>`).join('')}</tbody></table>`
+      box.innerHTML = deliv.reports.length ? `<table class="list"><thead><tr><th>更新</th><th>報告</th></tr></thead><tbody>${deliv.reports.map((r) => `<tr class="row" tabindex="0" data-path="${esc(r.path)}" data-title="${esc(r.title)}"><td class="muted" style="white-space:nowrap">${esc(fmtDate(r.mtime))}</td><td>${esc(r.path)}</td></tr>`).join('')}</tbody></table>`
         : '<div class="empty"><h2>報告がありません</h2></div>';
     } else {
       box.innerHTML = deliv.runs.length ? `<table class="list"><thead><tr><th>日時</th><th>役職</th><th>模型</th><th>ターン</th><th>道具</th><th>入力 / 出力</th><th>結果</th></tr></thead><tbody>${deliv.runs.map((r) => `<tr><td class="muted" style="white-space:nowrap">${esc(fmtDate(r.at))}</td><td>${esc(r.role)}</td><td class="muted">${esc(r.provider)} / ${esc(r.model)}</td><td>${esc(r.turns)}</td><td>${esc(r.tool_calls)}</td><td class="muted">${esc(r.input_tokens)} / ${esc(r.output_tokens)}</td><td>${esc(r.reason)}</td></tr>`).join('')}</tbody></table>`

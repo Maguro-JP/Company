@@ -341,12 +341,17 @@ class RepeatedCallTest(unittest.TestCase):
         _, r = self.run_with(["read_file", "list_files"])
         self.assertEqual((r.stopped_reason, r.final_text, r.tool_calls), ("done", "会社は順調です。", 5))
 
-    def test_an_unreadable_last_answer_is_asked_again_without_the_calls(self):
-        p, r = self.run_with(["read_file"], final=["<tool_call>{", "会社は順調です。"])
+    def test_the_last_question_does_not_show_the_calls(self):
+        p, r = self.run_with(["read_file"])
         self.assertEqual((r.stopped_reason, r.final_text), ("done", "会社は順調です。"))
-        self.assertEqual(len(p.asked[1]), 1, "自分の呼び出しの並んだ履歴を、まだ渡している")
-        self.assertIn("仕事の文", p.asked[1][0])
-        self.assertEqual(p.asked[1][0].count("read_file の結果"), 1)
+        self.assertEqual([len(seen) for seen in p.asked], [1], "自分の呼び出しの並んだ履歴を、まだ渡している")
+        self.assertIn("仕事の文", p.asked[0][0])
+        self.assertEqual(p.asked[0][0].count("read_file の結果"), 1)
+
+    def test_an_unreadable_answer_at_the_turn_limit_is_asked_again(self):
+        p, r = self.run_with(["read_file"], final=["<tool_call>{", "会社は順調です。"], max_turns=2)
+        self.assertEqual((r.stopped_reason, r.final_text), ("max_turns", "会社は順調です。"))
+        self.assertEqual(len(p.asked[1]), 1)
 
     def test_no_answer_is_an_error(self):
         _, r = self.run_with(["read_file"], final=["", ""])
