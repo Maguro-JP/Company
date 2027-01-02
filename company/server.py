@@ -559,10 +559,10 @@ def update_apply() -> dict[str, Any]:
         return {"current": updater.current(), "newer": None}
     try:
         path = updater.download(found["setup"], digest=found.get("digest"))
-        updater.launch(path)
+        started = updater.launch(path)
     except Exception as exc:
         raise HTTPException(500, f"更新を取れませんでした: {exc}") from exc
-    return {"current": updater.current(), "newer": found, "setup": str(path),
+    return {"current": updater.current(), "newer": found, "setup": str(path), "started": started,
             "verified": bool(updater.LAST_DOWNLOAD.get("verified"))}
 
 
@@ -577,7 +577,7 @@ def update_apply() -> dict[str, Any]:
 def partners_list() -> dict[str, Any]:
     """相手ごとに生きているかを短く見る。落ちている相手は理由つきで出す。"""
     return {"partners": [partners.probe(p) for p in partners.load()],
-            "file": str(partners.PARTNERS_FILE)}
+            "file": str(partners.PARTNERS_FILE), "register_error": partners.REGISTER_ERROR["text"]}
 
 
 @app.get("/api/staff")

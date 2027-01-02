@@ -258,7 +258,16 @@ def read_registry(path: Path | None = None) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(v, dict)}
 
 
+REGISTER_ERROR = {"text": ""}   # 起動のときに登録簿へ書けなかった理由。画面の「連携しているツール」に出す
+
+
 def register_self(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    out = _register(entry, path)
+    REGISTER_ERROR["text"] = out.get("error", "")
+    return out
+
+
+def _register(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
     """自分の口を登録簿に書く（他のツールの項目には触らない）。起動のたびに呼ぶ。
     登録簿が読めないときは書かずに理由を返す。上書きすると、ほかのツールの登録が全部消える。"""
     path = path or registry_path()

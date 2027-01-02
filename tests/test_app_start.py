@@ -141,10 +141,43 @@ class WorkspaceGitNameTest(unittest.TestCase):
         self.assertEqual(self._commit(), "Company <company@localhost>")
         self.assertEqual(self.config.read_text(encoding="utf-8"), "")   # 利用者の全体の設定は書き換えない
 
+    def test_a_workspace_left_without_its_first_commit_is_finished(self):
+        """前の起動で、最初のコミットまで行けなかった作業場（.git だけがある）は、次の起動で続きをする。"""
+        app._prepare_workspace()
+        for path in sorted((self.work / ".git").rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else (path.chmod(0o600), path.unlink())
+        (self.work / ".git").rmdir()
+        self._git("init", "-q")
+        app._prepare_workspace()
+        self.assertEqual(self._git("log", "--format=%s"), "作業場の初期状態")
+        app._prepare_workspace()
+        self.assertEqual(self._git("rev-list", "--count", "HEAD"), "1")
+
+    def test_a_workspace_owned_by_the_installer_can_be_committed(self):
+        """インストーラー（管理者）が作った作業場は、持ち主が利用者と違う。git は、そのままでは断る。"""
+        with mock.patch.dict("os.environ", {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
+            app._prepare_workspace()
+            self.assertEqual(self._git("log", "--format=%s"), "作業場の初期状態")
+            self.assertEqual(self.config.read_text(encoding="utf-8"), "")
+
     def test_owner_name_is_kept(self):
         self.config.write_text("[user]\n\tname = Owner\n\temail = owner@example.invalid\n", encoding="utf-8")
         app._prepare_workspace()
         self.assertEqual(self._commit(), "Owner <owner@example.invalid>")
+
+
+class NoWebView2Test(unittest.TestCase):
+    def test_says_why_and_leaves_it_to_the_browser(self):
+        """WebView2 が無いと、pywebview は黙って古い IE の部品で開く。その前に理由を伝えて、ブラウザに任せる。"""
+        fake = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"webview": fake}), mock.patch.object(app, "_tell") as tell:
+            with mock.patch.object(app, "_has_webview2", return_value=False):
+                self.assertFalse(app._open_window("http://127.0.0.1:1"))
+            fake.start.assert_not_called()
+            self.assertIn("WebView2", tell.call_args[0][0])
+            with mock.patch.object(app, "_has_webview2", return_value=True):
+                self.assertTrue(app._open_window("http://127.0.0.1:1"))
+            fake.start.assert_called_once()
 
 
 class SecondStartTest(unittest.TestCase):

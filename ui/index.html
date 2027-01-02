@@ -845,7 +845,7 @@
   const loadHardware = async () => {
     try {
       const h = await api('/api/hardware');
-      $('hwLine').textContent = h.summary + (h.plan && h.plan.note ? `。今の模型の載せ方: ${h.plan.note}` : '');
+      $('hwLine').textContent = h.summary + (h.engine_error ? `。内蔵エンジンを読み込めません: ${h.engine_error}` : '') + (h.plan && h.plan.note ? `。今の模型の載せ方: ${h.plan.note}` : '');
       const ge = h.gpu_engine || {};
       $('hwGpu').textContent = ge.message || '';
       if (ge.running) setTimeout(loadHardware, 3000);
@@ -1682,7 +1682,7 @@
     try {
       const r = await api('/api/partners'); const live = r.partners.filter((p) => !p.planned);
       $('partners').innerHTML = live.map(partnerCard).join('');
-      $('partnersSummary').textContent = `${live.filter((p) => p.alive).length}/${live.length} 接続`;
+      $('partnersSummary').textContent = `${live.filter((p) => p.alive).length}/${live.length} 接続${r.register_error ? '。ほかのツールから Company を見つけられません: ' + r.register_error : ''}`;
       $('partners').querySelectorAll('[data-register]').forEach((b) => b.addEventListener('click', async () => { b.disabled = true; try { const a = await api('/api/partners/aas/register', { method: 'POST' }); toast(a.error ? a.error : `書きました: ${a.path}`); } catch (e) { toast(String(e.message || e)); } finally { b.disabled = false; } }));
     } catch (e) { $('partners').textContent = String(e.message || e); }
   };
@@ -1698,7 +1698,7 @@
     if (!pressed) toast(`新しい版 ${r.newer.version} があります（設定 → このアプリ）`);
     $('applyUpdate').addEventListener('click', async () => {
       $('applyUpdate').disabled = true; $('applyUpdate').textContent = '取っています…';
-      try { const a = await api('/api/update', { method: 'POST' }); note.textContent = a.setup ? `Setup.exe を取って開きました。案内に沿って入れてください（${a.setup}）${a.verified ? '。中身は公開の sha256 と照合済みです' : '。この版は公開側に sha256 が無く、中身を照合していません'}` : '新しい版はありませんでした。'; }
+      try { const a = await api('/api/update', { method: 'POST' }); note.textContent = a.setup && !a.started ? '管理者の確認で「いいえ」が押されたので、入れていません。もう一度「更新を確かめる」を押すと、やり直せます。' : a.setup ? `Setup.exe を取って開きました。案内に沿って入れてください。入れるときに、この Company は自動で閉じます（${a.setup}）${a.verified ? '。中身は公開の sha256 と照合済みです' : '。この版は公開側に sha256 が無く、中身を照合していません'}` : '新しい版はありませんでした。'; }
       catch (e) { note.textContent = String(e.message || e); note.className = 'note err'; }
     });
   };

@@ -89,7 +89,7 @@ jobs:
     # 手元に無い Windows の確認。黙って入れ、同梱の Python でテストを流し、アプリのウィンドウが開くかを見る
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -231,6 +231,37 @@ jobs:
             throw "ショートカットの起こし方（pythonw -E -s）で Company が立たない（exited=$($q.HasExited) code=$($q.ExitCode)）"
           }
           "shortcut-window: " + $win2.ProcessName + " / " + $win2.MainWindowTitle
+          # 最初の起動で、作業場の最初のコミットまで出来ている
+          $commits = git -c "safe.directory=*" -C "$env:ProgramData\Company" rev-list --count HEAD
+          if ([int]$commits -lt 1) { throw "作業場に最初のコミットが無い" }
+          "workspace-commits: $commits"
+      - name: VC++ の DLL が Microsoft の署名つきの物か
+        shell: pwsh
+        run: |
+          foreach ($n in "msvcp140","msvcp140_1","msvcp140_2","msvcp140_atomic_wait","msvcp140_codecvt_ids","vcomp140","vcruntime140","vcruntime140_1") {
+            $s = Get-AuthenticodeSignature "$env:ProgramFiles\Company\python\$n.dll"
+            "$n : " + $s.Status + " / " + $s.SignerCertificate.Subject
+            if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") { throw "$n.dll が Microsoft の署名つきの物ではない" }
+          }
+      - name: 開いたまま入れ直して、もう一度開く
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $dir = "$env:ProgramFiles\Company"
+          $old = @(Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\*" })
+          if (-not $old) { throw "前の段で開いた Company が動いていない（開いたままの更新を試せない）" }
+          Set-Content "$dir\company\old-file.txt" "前の版の残り"
+          $s = Start-Process -FilePath "dist\Company-Setup.exe" -ArgumentList "/S" -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "開いたままの更新が失敗した（code=$($s.ExitCode)）" }
+          if (@($old | Where-Object { -not $_.HasExited })) { throw "前の Company が動いたまま" }
+          if (Test-Path "$dir\company\old-file.txt") { throw "前の版のファイルが残っている" }
+          if ((Test-Path "$dir\python.old") -or -not (Test-Path "$dir\python\pythonw.exe")) { throw "python の入れ替えが途中で止まっている" }
+          $log = "$env:ProgramData\Company\logs\app.log"
+          $before = @(Select-String -Path $log -Pattern "起動 http://").Count
+          $q = Start-Process -FilePath "$dir\python\pythonw.exe" -ArgumentList "-E","-s","app.py" -WorkingDirectory $dir -PassThru
+          foreach ($i in 1..60) { Start-Sleep -Seconds 2; if (@(Select-String -Path $log -Pattern "起動 http://").Count -gt $before) { break } }
+          if (@(Select-String -Path $log -Pattern "起動 http://").Count -le $before) { Get-Content $log -Tail 30; throw "入れ直したあとに開けない" }
+          "reinstall-while-running: ok"
           Stop-Process -Id $q.Id -Force
       - uses: actions/upload-artifact@v4
         if: always()

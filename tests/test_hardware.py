@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from company import engines, hardware
@@ -97,6 +98,29 @@ class HardwareTest(unittest.TestCase):
     def test_recommended_on_a_tiny_machine_is_the_smallest_model(self):
         """どれもメモリに収まらない機械では、一番小さい物を勧める（一番大きい物を勧めない）。"""
         self.assertEqual(self._recommended_on(0.5, 0.2), "qwen2.5-0.5b")
+
+
+class BrokenEngineTest(unittest.TestCase):
+    """VC++ の DLL が無い Windows では、llama_cpp の読み込みが ImportError ではなく RuntimeError か OSError で落ちる（B-046）。"""
+
+    def test_screens_answer_with_the_reason(self):
+        import builtins
+        from company import local_llm
+        real = builtins.__import__
+
+        def broken(name, *args, **kwargs):
+            if name.split(".")[0] == "llama_cpp":
+                raise RuntimeError("Failed to load shared library 'llama.dll'")
+            return real(name, *args, **kwargs)
+
+        self.addCleanup(hardware.ENGINE_ERROR.update, dict(hardware.ENGINE_ERROR))
+        with mock.patch.object(builtins, "__import__", broken), mock.patch("company.gpu.activate", return_value=False):
+            got = hardware.status()
+            self.assertEqual(got["backend"], "none")
+            self.assertIn("llama.dll", got["engine_error"])
+            with self.assertRaises(local_llm.ProviderError) as cm:
+                local_llm._engine(Path("m.gguf"), 4096, 0)
+        self.assertIn("再頒布可能パッケージ", str(cm.exception))
 
 
 class EnginesTest(unittest.TestCase):

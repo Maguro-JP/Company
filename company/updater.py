@@ -11,7 +11,6 @@ import hashlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -102,6 +101,9 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
             done += len(chunk)
             if on_progress:
                 on_progress(done, total)
+    if total and done < total:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"途中で切れました（{done}/{total} バイト）。もう一度押してください")
     if check_it:
         got = h.hexdigest()
         if got != want.strip().lower():
@@ -115,8 +117,19 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
     return dest
 
 
-def launch(setup: Path) -> None:
-    """取った Setup.exe を起こす。入れるのは Setup.exe の案内に沿ってユーザーが進める。Windows でだけ動く。"""
+UAC_REFUSED = 1223   # ERROR_CANCELLED。管理者の確認で「いいえ」を押した
+
+
+def launch(setup: Path) -> bool:
+    """取った Setup.exe を起こす。入れるのは Setup.exe の案内に沿ってユーザーが進める。Windows でだけ動く。
+    管理者の確認で「いいえ」を押したときは False。Setup.exe は管理者の権限が要るので、その確認を出せる
+    os.startfile で起こす（subprocess では、確認が出ずに、権限が足りないという失敗になる）。"""
     if sys.platform != "win32":
         raise RuntimeError("Setup.exe は Windows でだけ実行できます")
-    subprocess.Popen([str(setup)], close_fds=True)
+    try:
+        os.startfile(str(setup))  # type: ignore[attr-defined]
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == UAC_REFUSED:
+            return False
+        raise
+    return True

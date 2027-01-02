@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import urllib.request
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -144,6 +145,18 @@ class Download:
                 "error": self.error, "finished": self.finished}
 
 
+def _put_in_place(partial: Path, final: Path) -> None:
+    """取り終えた物の名前を替える。ウイルス対策などがファイルを掴んでいる間は替えられないので、少し待ってやり直す。"""
+    for wait in (1, 2, 4, 0):   # 推測の値
+        try:
+            partial.replace(final)
+            return
+        except PermissionError:
+            if not wait:
+                raise
+            time.sleep(wait)
+
+
 class DownloadManager:
     def __init__(self):
         self._active: dict[str, Download] = {}
@@ -172,6 +185,13 @@ class DownloadManager:
         partial = final.with_suffix(".part")
         try:
             start = partial.stat().st_size if partial.exists() else 0
+            if start >= d.total > 0:
+                # 全部そろった .part に続きを頼むと、416 が返って、何度押しても取れない。ちょうどなら名前を替えるだけ、超えていれば取り直す
+                if start == d.total:
+                    d.done = start
+                    _put_in_place(partial, final)
+                    return
+                start = 0
             req = urllib.request.Request(entry["url"], headers={"Range": f"bytes={start}-"} if start else {})
             with urllib.request.urlopen(req, timeout=60) as resp, partial.open("ab" if start else "wb") as fh:
                 d.done = start if resp.status == 206 else 0
@@ -185,7 +205,7 @@ class DownloadManager:
                     d.done += len(chunk)
             if d.done < d.total:
                 raise ProviderError(f"途中で切れました（{d.done}/{d.total} bytes）。もう一度押すと続きから再開します。")
-            partial.replace(final)
+            _put_in_place(partial, final)
         except Exception as exc:  # ネットワーク断など。UIに見せる
             d.error = str(exc)
         finally:
@@ -208,7 +228,6 @@ _reaper: list[Any] = []
 
 def _touch() -> None:
     import threading  # noqa: PLC0415
-    import time  # noqa: PLC0415
     _last_used[0] = time.monotonic()
     if _reaper:
         return
@@ -224,7 +243,6 @@ def _touch() -> None:
 
 
 def unload_if_idle(now: float | None = None) -> bool:
-    import time  # noqa: PLC0415
     now = time.monotonic() if now is None else now
     if not _ENGINES or now - _last_used[0] < IDLE_UNLOAD_SEC:
         return False
@@ -284,7 +302,6 @@ def _load_with_retry(Llama, path: Path, n_ctx: int, n_gpu_layers: int, sleep=Non
     """取り終えた直後のモデルは、Windows では読めないことがある（ウイルス対策の検査が新しい大きなファイルを掴んでいる間、
     llama.cpp の「Failed to load model from file」になる。Windows の実走 run 46 で、取り終えて 0.04 秒後に起きた）。
     最近できたファイルのときだけ、少し待って読み直す。古いファイルの失敗は本当の失敗なので、すぐ返す。"""
-    import time  # noqa: PLC0415
     sleep = sleep or time.sleep
     last: Exception | None = None
     extra = dict(extra or {})
@@ -316,6 +333,9 @@ def _engine(path: Path, n_ctx: int, n_gpu_layers: int):
             "内蔵エンジン（llama-cpp-python）が入っていません。run.bat を実行し直すか、"
             "pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu"
         ) from exc
+    except (RuntimeError, OSError) as exc:  # 入っているのに、要る DLL が無くて読めない
+        raise ProviderError("内蔵エンジンを読み込めません。Company を入れ直しても直らないときは、Microsoft の "
+                            f"Visual C++ 再頒布可能パッケージ（x64）を入れてください。元のエラー: {str(exc)[:300]}") from exc
     key = (str(path), n_ctx, n_gpu_layers)
     with _ENGINE_LOCK:
         _touch()

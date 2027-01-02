@@ -65,14 +65,19 @@ def gpus() -> list[dict[str, Any]]:
     return found
 
 
+ENGINE_ERROR = {"text": ""}   # 入っているのに読み込めなかった理由（入っていないだけなら空）
+
+
 def engine_backend() -> str:
     """同梱の llama.cpp が GPU を使えるか（cuda | cpu | none）。"""
     try:
         from . import gpu  # noqa: PLC0415
         gpu.activate()  # GPU 版が入っていれば、読み込む前にそちらを先に見せる
         import llama_cpp  # noqa: PLC0415
-    except ImportError:
+    except Exception as exc:  # noqa: BLE001  部品が無い（ImportError）ほか、DLL を読めないと RuntimeError や OSError になる
+        ENGINE_ERROR["text"] = "" if isinstance(exc, ModuleNotFoundError) else str(exc)[:300]
         return "none"
+    ENGINE_ERROR["text"] = ""
     try:
         from llama_cpp import llama_cpp as lib  # noqa: PLC0415
         fn = getattr(lib, "llama_supports_gpu_offload", None)
@@ -96,7 +101,7 @@ def status(n_ctx: int = 8192) -> dict[str, Any]:
         "memory": mem, "gpus": g, "backend": backend,
         "cpu_count": os.cpu_count() or 0,
         "summary": summarize(mem, g, backend),
-        "gpu_engine": _gpu_engine(),
+        "gpu_engine": _gpu_engine(), "engine_error": ENGINE_ERROR["text"],
     }
 
 

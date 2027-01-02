@@ -10,6 +10,8 @@ Windows（win32、cp312）として評価し、無い物を並べて止める。
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,6 +30,22 @@ WIN = {
 
 def norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+# Windows 本体には無く、VC++ の再頒布パッケージが持つ DLL
+RUNTIME = re.compile(r"^(msvcp|vcruntime|vcomp|concrt|vcamp|vccorlib)\d+\w*\.dll$", re.I)
+
+
+def missing_dlls(python_dir: Path) -> list[str]:
+    """同梱の DLL と拡張モジュールが要る VC++ の DLL のうち、python.exe の横にも、その物の横にも無い物。"""
+    beside_exe = {p.name.lower() for p in python_dir.glob("*.dll")}
+    out = []
+    for path in sorted(p for p in python_dir.rglob("*") if p.suffix.lower() in (".dll", ".pyd")):
+        text = subprocess.run(["objdump", "-p", str(path)], capture_output=True, text=True, errors="replace").stdout
+        needs = {m.lower() for m in re.findall(r"DLL Name: (\S+)", text)}
+        near = beside_exe | {p.name.lower() for p in path.parent.glob("*.dll")}
+        out += [f"{path.relative_to(python_dir)} -> {n}" for n in sorted(needs) if RUNTIME.match(n) and n not in near]
+    return out
 
 
 def main(sp: Path) -> int:
@@ -51,6 +69,13 @@ def main(sp: Path) -> int:
                 missing.append(f"{name} -> {req.name}")
     if missing:
         print("依存が抜けている:\n  " + "\n  ".join(missing))
+        return 1
+    python_dir = sp.parents[1]
+    if not shutil.which("objdump"):
+        sys.exit("objdump が要る: apt install binutils")
+    lacking = missing_dlls(python_dir)
+    if lacking:
+        print("VC++ の DLL が抜けている:\n  " + "\n  ".join(lacking))
         return 1
     print(f"依存はそろっている（{len(have)} 個）")
     return 0

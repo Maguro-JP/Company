@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import io
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -187,6 +189,66 @@ class FirstCallNoteTest(unittest.TestCase):
         """道具を渡さない回（上限で答えを書かせる 1 回）には足さない。"""
         _, sent = self._sent([{"role": "user", "content": "仕事の文"}], [])
         self.assertEqual(sent[1]["content"], "仕事の文")
+
+
+class LeftoverPartTest(unittest.TestCase):
+    """前に残った .part から、モデルの取得を続ける（B-046。全部そろった .part に続きを頼むと、416 で、何度押しても取れなかった）。"""
+
+    BODY = b"0123456789" * 100
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        patch = mock.patch.object(local_llm, "MODELS_DIR", self.dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.asked = []
+
+    def fetch(self, left: bytes) -> local_llm.Download:
+        (self.dir / "a.part").write_bytes(left)
+
+        def urlopen(req, timeout=0):
+            span = req.get_header("Range") or ""
+            self.asked.append(span)
+            start = int(span[6:-1]) if span else 0
+            if start >= len(self.BODY):
+                raise OSError("HTTP Error 416: Range Not Satisfiable")
+            resp = io.BytesIO(self.BODY[start:])
+            resp.status = 206 if span else 200
+            return resp
+
+        d = local_llm.Download(model_id="a", total=len(self.BODY))
+        with mock.patch.object(local_llm.urllib.request, "urlopen", urlopen):
+            local_llm.DownloadManager()._fetch(d, {"file": "a.gguf", "url": "https://example.invalid/a"})
+        return d
+
+    def check(self, left: bytes, asked: list):
+        d = self.fetch(left)
+        self.assertEqual((d.error, d.done, self.asked), (None, len(self.BODY), asked))
+        self.assertEqual((self.dir / "a.gguf").read_bytes(), self.BODY)
+        self.assertFalse((self.dir / "a.part").exists())
+
+    def test_a_complete_part_only_needs_its_name(self):
+        self.check(self.BODY, [])
+
+    def test_half_goes_on(self):
+        self.check(self.BODY[:400], ["bytes=400-"])
+
+    def test_too_long_starts_over(self):
+        self.check(self.BODY + b"x", [""])
+
+    def test_a_file_held_by_another_program_is_tried_again(self):
+        real, calls = Path.replace, []
+
+        def replace(path, target):
+            calls.append(path)
+            if len(calls) < 3:
+                raise PermissionError("使用中")
+            return real(path, target)
+
+        with mock.patch.object(Path, "replace", replace), mock.patch.object(local_llm.time, "sleep"):
+            self.check(self.BODY, [])
 
 
 class CatalogTest(unittest.TestCase):

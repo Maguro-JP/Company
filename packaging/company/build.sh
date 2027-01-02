@@ -54,6 +54,16 @@ python3 -m pip download -q --disable-pip-version-check --no-deps --no-binary :al
 tar -xzf "$B"/sdist/proxy_tools-*.tar.gz -C "$B/sdist"
 cp -r "$B"/sdist/proxy_tools-*/proxy_tools "$SP/"
 
+echo "== VC++ の実行時の DLL"
+# 内蔵エンジン（llama.cpp）が要る。再頒布パッケージの入っていない Windows では読めず、モデルを使えなかった。
+# 埋め込み版 Python は vcruntime140 しか持たないので、python.exe の横に、同じ版の一式を置く（vcruntime140 も揃えて替える）。
+# 出どころは PyPI の msvc-runtime（Microsoft の再頒布できる DLL を写した物）。中身が Microsoft の署名つきの物かは、setup.yml の windows のジョブが見る
+python3 -m pip download -q --disable-pip-version-check --no-deps --platform win_amd64 --python-version "$PYVER" --only-binary=:all: -d "$B/msvc" "msvc-runtime==${CO_MSVC:-14.51.36231}"
+python3 -m zipfile -e "$B"/msvc/msvc_runtime-*.whl "$B/msvc/x"
+for f in msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcomp140 vcruntime140 vcruntime140_1; do
+  cp "$B"/msvc/x/msvc_runtime-*.data/data/Scripts/$f.dll "$SRC/python/"
+done
+
 echo "== 依存の抜けを見る（Windows の環境マーカーで METADATA の Requires-Dist を辿る）"
 python3 "$ROOT/packaging/company/check_deps.py" "$SP"
 
