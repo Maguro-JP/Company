@@ -436,9 +436,10 @@
         </div>
         <div id="phoneHow" class="small" hidden>
           スマホを PC と同じ Wi-Fi につなぎ、ブラウザで <b id="phoneAddr" style="font-size:16px;user-select:all"></b> を開いて、数字 <b id="phoneCode" style="font-size:22px;letter-spacing:.2em"></b> を入れます（<span id="phoneMin"></span> 分で切れます。1 回つなげば次からは要りません）。
+          つながらないときは、Windows の「Windows セキュリティ」→「ファイアウォールとネットワーク保護」→「ファイアウォールによるアプリケーションの許可」で、Company（pythonw.exe）のプライベートが許可されているか見てください。
         </div>
         <div class="small muted">Android は、Release にある Company.apk を入れると、アプリが PC を自動で見つけます（番地を打つのは不要で、数字だけ入れます）。</div>
-        <div class="small muted" id="phoneNote">押すまで、PC の外からは何も届きません。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。</div>
+        <div class="small muted" id="phoneNote">押すまで、PC の外からは何も届きません。開けたままアプリを起動し直すと、つないだスマホのためにまた開きます（「閉じる」を押すまで）。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。</div>
       </details>
       <details id="watchBox" style="margin-bottom:8px">
         <summary class="small">監視（落ちたら昼でも夜でもトラブル対応を急ぎで回します）<span id="watchSummary"></span></summary>
@@ -1521,7 +1522,7 @@
     $('phoneAddr').textContent = d.address; $('phoneCode').textContent = d.code; $('phoneMin').textContent = d.minutes;
     $('phoneSummary').textContent = d.on ? `（開いています・つないだスマホ ${d.devices.length} 台）` : (d.devices.length ? `（閉じています・つないだスマホ ${d.devices.length} 台）` : '');
     $('phoneNote').hidden = d.on && !!d.code;  // 手順を出している間は、同じ案内を二重に出さない
-    $('phoneNote').textContent = d.on ? `つないだスマホのブラウザで ${d.address} を開くと依頼できます。` : '押すまで、PC の外からは何も届きません。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。';
+    $('phoneNote').textContent = d.on ? `つないだスマホのブラウザで ${d.address} を開くと依頼できます。` : '押すまで、PC の外からは何も届きません。開けたままアプリを起動し直すと、つないだスマホのためにまた開きます（「閉じる」を押すまで）。スマホからできるのは、依頼を積むことと進み具合を見ることだけです。';
   }
   $('phoneOn').addEventListener('click', () => phone({on: true}));
   $('phoneOff').addEventListener('click', () => phone({on: false}));

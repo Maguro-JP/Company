@@ -4,7 +4,9 @@
 外からは触れないので、スマホ用には別の小さな口を家の中のネットワーク（LAN）に向けて開く。
 
 守ること:
-・開くのはオーナーが「スマホをつなぐ」を押したときだけ。押すまで外向きの口は無い
+・開くのはオーナーが「スマホをつなぐ」を押したときだけ。押すまで外向きの口は無い。
+  開けたままアプリを起動し直したときは、つないだスマホがあれば開き直す（毎回 PC の前に戻らせない）。
+  「閉じる」を押すか、つないだスマホを忘れると、次の起動では開かない
 ・スマホに出すのは、依頼を積む・一覧を見る・勤務の様子を見る、だけ。設定、鍵、ファイル、道具には届かない
 ・最初の 1 回だけ、PC の画面に出た 6 桁の数字をスマホで打つ（テレビの機器の登録と同じ）。数字は 10 分で切れ、
   5 回まちがえると作り直す。通ったスマホには長い合言葉を cookie で渡し、PC 側にはそのハッシュだけを残す
@@ -18,6 +20,7 @@ import secrets
 import socket
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +40,7 @@ COOKIE = "company_phone"
 PAGE = paths.APP_ROOT / "ui" / "phone.html"
 
 _lock = threading.Lock()
+_state_lock = threading.Lock()  # phone.json の読んで書く間。登録と「閉じる」が重なっても、片方を消さない
 _pair: dict[str, Any] = {"code": "", "until": 0.0, "tries": 0}
 _server: dict[str, Any] = {"server": None, "thread": None, "port": 0, "since": "", "beacon": None}
 _failed = [0]  # 数字をまちがえた回数（開いてからの合計）。警備が見る
@@ -78,10 +82,13 @@ def new_code(now: float | None = None) -> str:
 def pair(code: str, name: str = "", now: float | None = None, path: Path | None = None) -> str | None:
     """数字が合えば、そのスマホの合言葉を返す。合わなければ None。"""
     now = time.time() if now is None else now
+    # 日本語の入力のまま打った全角の数字を半角に直す。数字でない文字は、まちがいとして下で数える
+    # （compare_digest は ASCII でない str を受け取らず例外になるので、バイト列で比べる）
+    typed = unicodedata.normalize("NFKC", code).strip().encode("utf-8", "replace")
     with _lock:
         if not _pair["code"] or now > _pair["until"]:
             return None
-        if not hmac.compare_digest(str(code).strip(), _pair["code"]):
+        if not hmac.compare_digest(typed, _pair["code"].encode("utf-8")):
             _pair["tries"] += 1
             _failed[0] += 1
             if _pair["tries"] >= MAX_TRIES:
@@ -89,10 +96,11 @@ def pair(code: str, name: str = "", now: float | None = None, path: Path | None 
             return None
         _pair.update(code="", until=0.0, tries=0)  # 1 回で使い切る
     token = secrets.token_urlsafe(32)
-    d = _load(path)
-    d.setdefault("devices", []).append({"hash": _hash(token), "name": (name or "スマホ")[:40],
-                                        "paired": time.strftime("%Y-%m-%dT%H:%M:%S")})
-    _save(d, path)
+    with _state_lock:
+        d = _load(path)
+        d.setdefault("devices", []).append({"hash": _hash(token), "name": (name or "スマホ")[:40],
+                                            "paired": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        _save(d, path)
     return token
 
 
@@ -108,9 +116,19 @@ def devices(path: Path | None = None) -> list[dict[str, str]]:
 
 
 def forget_all(path: Path | None = None) -> None:
-    d = _load(path)
-    d["devices"] = []
-    _save(d, path)
+    with _state_lock:
+        d = _load(path)
+        d["devices"] = []
+        _save(d, path)
+
+
+def _remember_open(on: bool) -> None:
+    """開けたままか閉じたかを残す。次の起動で開き直すかを、これで決める。"""
+    with _state_lock:
+        d = _load()
+        if bool(d.get("open")) != on:
+            d["open"] = on
+            _save(d)
 
 
 def lan_ip() -> str:
@@ -156,9 +174,24 @@ def manifest() -> JSONResponse:
     return JSONResponse(MANIFEST, media_type="application/manifest+json")
 
 
+async def _body(request: Request) -> dict[str, Any] | None:
+    """本文の JSON のオブジェクト。空、壊れた文字、配列などは None。"""
+    try:
+        body = json.loads(await request.body())
+    except (ValueError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _unreadable() -> JSONResponse:
+    return JSONResponse({"error": "送られた内容を読めませんでした。ページを開き直して、もう一度押してください"}, status_code=400)
+
+
 @app.post("/pair")
 async def do_pair(request: Request) -> JSONResponse:
-    body = await request.json()
+    body = await _body(request)
+    if body is None:
+        return _unreadable()
     token = pair(str(body.get("code", "")), str(body.get("name", "")))
     if not token:
         return JSONResponse({"error": "数字が違うか、切れています。PC の画面で数字を出し直してください"}, status_code=403)
@@ -182,9 +215,12 @@ def state(request: Request) -> JSONResponse:
 async def add_task(request: Request) -> JSONResponse:
     if not _ok(request):
         return JSONResponse({"paired": False}, status_code=401)
-    body = await request.json()
-    row = tasks.add(str(body.get("title", "")), "", str(body.get("note", "")), by="スマホ",
-                    priority=int(body.get("priority", 2) or 2), kind=str(body.get("kind") or "その他"),
+    body = await _body(request)
+    if body is None:
+        return _unreadable()
+    # 型の違う値は tasks.add が理由を付けて断る。ここで str や int に直すと、例外になるか、題が「None」の仕事になる
+    row = tasks.add(body.get("title", ""), "", body.get("note", ""), by="スマホ",
+                    priority=body.get("priority", 2), kind=body.get("kind") or "その他",
                     night=bool(body.get("night")))
     return JSONResponse(row, status_code=400 if "error" in row else 200)
 
@@ -226,7 +262,8 @@ class Beacon:
 
 # ---------- 開く・閉じる ----------
 
-def start(port: int = PORT) -> dict[str, Any]:
+def _open(port: int) -> str:
+    """口を開く。もう開いていれば何もしない。開けなければ理由を返す。"""
     import uvicorn  # noqa: PLC0415
     if _server["server"] is None:
         last: Exception | None = None
@@ -249,11 +286,25 @@ def start(port: int = PORT) -> dict[str, Any]:
                 _server["beacon"] = None  # 呼びかけの口が取れないだけ。番地を打てばつながる
             break
         else:
-            return {"error": f"スマホ用の口を開けません: {last}"}
+            return f"スマホ用の口を開けません: {last}"
+    return ""
+
+
+def start(port: int = PORT) -> dict[str, Any]:
+    if error := _open(port):
+        return {"error": error}
+    _remember_open(True)
     return status(code=new_code())
 
 
-def stop() -> dict[str, Any]:
+def reopen() -> None:
+    """アプリの起動時に呼ぶ。前に開けたままで、つないだスマホがあるときだけ開き直す。数字は出さない。"""
+    d = _load()
+    if d.get("open") and d.get("devices") and (error := _open(PORT)):
+        print(error, flush=True)
+
+
+def _close() -> None:
     server = _server["server"]
     if server is not None:
         server.should_exit = True
@@ -262,6 +313,11 @@ def stop() -> dict[str, Any]:
         _server.update(server=None, thread=None, port=0, since="", beacon=None)
     with _lock:
         _pair.update(code="", until=0.0)
+
+
+def stop() -> dict[str, Any]:
+    _close()
+    _remember_open(False)
     return status()
 
 

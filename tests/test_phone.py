@@ -1,4 +1,6 @@
 """スマホの口: 数字が合ったスマホだけが依頼を積める。数字は 1 回で使い切り、切れ、総当たりで無効になる。"""
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +62,65 @@ class PhoneTest(unittest.TestCase):
         for _ in range(phone.MAX_TRIES):
             self.assertIsNone(phone.pair(wrong, now=2001.0))
         self.assertIsNone(phone.pair(code, now=2002.0))  # 正しい数字でも、もう通らない
+
+    def test_full_width_digits_pair_and_wrong_ones_still_count(self):
+        """日本語の入力のまま打った全角の数字でもつながる。数字でない文字も、まちがいとして数える。"""
+        code = phone.new_code()
+        wide = code.translate(str.maketrans("0123456789", "０１２３４５６７８９"))
+        self.assertEqual(self.client.post("/pair", json={"code": wide}).status_code, 200)
+        code = phone.new_code()
+        for _ in range(phone.MAX_TRIES):
+            self.assertEqual(self.client.post("/pair", json={"code": "あいう"}).status_code, 403)
+        self.assertEqual(self.client.post("/pair", json={"code": code}).status_code, 403)
+
+    def test_malformed_requests_are_refused_with_a_reason(self):
+        self.client.cookies.set(phone.COOKIE, phone.pair(phone.new_code()))
+        phone.new_code()
+        for path in ("/pair", "/tasks"):
+            for body in (b"", b"[]", b"xx", b"\xff"):
+                r = self.client.post(path, content=body)
+                self.assertEqual((r.status_code, bool(r.json()["error"])), (400, True), (path, body))
+        for bad in ({"title": "x", "priority": "急ぎ"}, {"title": "x", "priority": [1]}, {"title": None}):
+            r = self.client.post("/tasks", json=bad)
+            self.assertEqual((r.status_code, bool(r.json()["error"])), (400, True), bad)
+        self.assertEqual(tasks.listing(), [])
+
+    def test_reopens_after_restart_only_when_left_open_with_a_paired_phone(self):
+        """PC を起動し直しても、開けたままにした口は開く。つないだスマホが無い、閉じた、忘れたときは開かない。"""
+        def restart():
+            """アプリが落ちて、もう一度立ち上がるのと同じ（閉じるは押していない）。"""
+            phone._close()
+            phone.reopen()
+            return phone.status()
+
+        self.addCleanup(phone.stop)
+        self.assertFalse(restart()["on"])                 # 1 度も開いていない
+        phone.start(0)
+        self.assertFalse(restart()["on"])                 # 開いたが、つないだスマホが無い
+        code = phone.start(0)["code"]
+        self.assertTrue(phone.pair(code))
+        st = restart()
+        self.assertEqual((st["on"], st["code"]), (True, ""))   # 開くだけで、新しい数字は出さない
+        phone.stop()
+        self.assertFalse(restart()["on"])                 # 閉じるを押した
+        phone.start(0)
+        phone.forget_all()
+        self.assertFalse(restart()["on"])                 # スマホを忘れた
+
+    def test_app_startup_reopens_the_phone_port(self):
+        from company import server, workday
+        with mock.patch.object(workday.WORKDAY, "start"), mock.patch.object(phone, "reopen") as reopen:
+            with TestClient(server.app):
+                reopen.assert_called_once_with()
+
+    def test_page_always_says_what_happened(self):
+        """ページの動き（届かない依頼、二度押し、読めない返事）を、ui/phone.html の本物のコードを node で動かして確かめる。"""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node が無い")
+        done = subprocess.run([node, "--test", str(Path(__file__).with_name("phone_page_test.cjs"))],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_forget_all_revokes(self):
         token = phone.pair(phone.new_code())

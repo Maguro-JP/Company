@@ -115,6 +115,12 @@ def _start_workday() -> None:
     workday.WORKDAY.start()
 
 
+@app.on_event("startup")
+def _reopen_phone() -> None:
+    from . import phone  # noqa: PLC0415
+    phone.reopen()
+
+
 @app.get("/api/workday")
 def get_workday() -> dict[str, Any]:
     from . import workday  # noqa: PLC0415
