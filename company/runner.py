@@ -39,6 +39,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "roles": {},         # 役職ごとの上書き {"ceo": {"provider": "...", "model": "...", "api_key": "..."}}
     "webhook_url": "",         # Slack / Discord の incoming webhook。空なら知らせない
     "notify_on": "always",     # always | error
+    "workday_enabled": True,   # False = 休業。起動し直しても、止めた社員を勝手に出勤させない
+    "night_enabled": True,     # False = 夜勤なし
     "ui_animation": True,      # 動き。重い機械では切れる
     "ui_characters": True,     # 社員の絵。切ると名前だけの軽い表示
     "ui_theme": "system",      # system | dark | light

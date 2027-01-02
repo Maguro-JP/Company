@@ -28,6 +28,7 @@ PATROL_MINUTES = 60     # 警備の見回りの間隔。作業場のファイル
 NIGHT_ROLES = ("builder", "cto", "ops")
 MODEL_RETRY_MINUTES = 30  # モデルを用意できなかったあと、次に試すまでの時間（推測の値）
 MODEL_DISK_TIMES = 2      # モデルの大きさの何倍の空きがあれば取り始めるか（推測の値。取ったあとに機械を満杯にしない）
+DAY_OFF = "休業中（オーナーが止めています）"
 NIGHT_BUILDS = 2  # 夜通し回し続けて朝に読み切れない量を残さないため
 
 
@@ -300,7 +301,6 @@ class Workday:
 
     def tick(self) -> None:
         if not self.enabled:
-            self.day.state = "休業中（オーナーが止めています）"
             return
         now = self.clock()
         self._prepare_model(now)
@@ -405,6 +405,8 @@ class Workday:
     def start(self) -> None:
         if self._thread:
             return
+        settings = runner.load_settings()   # オーナーが決めた休業と夜勤なしを、起動し直しても守る
+        self.enabled, self.night_enabled = bool(settings["workday_enabled"]), bool(settings["night_enabled"])
         # 再起動前に「作業中」だったタスクは、実行の記録がメモリから消えていて二度と進まない。
         # 固まったままにせず、理由を残して未着手に戻す
         tasks.recover_orphans({r.id: r for r in runner.REGISTRY.all()})
@@ -426,8 +428,18 @@ class Workday:
         self._thread = threading.Thread(target=loop, daemon=True)
         self._thread.start()
 
+    def set_shift(self, enabled: bool | None = None, night_enabled: bool | None = None) -> None:
+        """休業・出勤と夜勤の有無を切り替えて、設定に残す。残せなくても、止める指示は先に効かせる。"""
+        if enabled is not None:
+            self.enabled = enabled
+        if night_enabled is not None:
+            self.night_enabled = night_enabled
+        runner.save_settings({"workday_enabled": self.enabled, "night_enabled": self.night_enabled})
+
     def status(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "night_enabled": self.night_enabled, "state": self.day.state,
+        # 休業は、次の見回り（起動の直後は 10 分後）を待たずに見せる
+        return {"enabled": self.enabled, "night_enabled": self.night_enabled,
+                "state": self.day.state if self.enabled else DAY_OFF,
                 "log": self.log[-10:], "hours": f"{START_HOUR}:00〜{END_HOUR}:00",
                 "night": f"{END_HOUR}:00〜{START_HOUR}:00（{'・'.join(NIGHT_ROLES)}）"}
 
