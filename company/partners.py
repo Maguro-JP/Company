@@ -357,14 +357,20 @@ def probe(partner: dict[str, Any]) -> dict[str, Any]:
     files = partner.get("files")
     mcp = partner.get("mcp")
     if web and web.get("base_url"):
-        url = str(web["base_url"]).rstrip("/") + str(web.get("probe") or "/")
+        path = str(web.get("probe") or "/")
+        url = str(web["base_url"]).rstrip("/") + path
+        # 同じ番号の口で、別のアプリが動いていることがある（NetVision と IDEAMAN はどちらも 8000）。
+        # 相手に在るはずの口が無い（404）か、API の口なのに画面の HTML が返る（画面も配るアプリは、知らないパスに 200 で返す）なら、相手ではない
+        other = f"つながりません（{url}）: この番号の口では、別のアプリが動いています"
         try:
-            status, _ = _http_get(url)
-            out["alive"] = status < 500
-            out["detail"] = f"HTTP {status} {url}"
+            status, body = _http_get(url)
+            mine = not (path.startswith("/api/") and body.lstrip("\ufeff \t\r\n").startswith("<"))
+            out["alive"] = mine and status < 500
+            out["detail"] = f"HTTP {status} {url}" if mine else other
         except urllib.error.HTTPError as exc:
-            out["alive"] = exc.code < 500
-            out["detail"] = f"HTTP {exc.code} {url}"
+            mine = path == "/" or exc.code != 404
+            out["alive"] = mine and exc.code < 500
+            out["detail"] = f"HTTP {exc.code} {url}" if mine else other
         except (urllib.error.URLError, OSError) as exc:
             out["detail"] = f"つながりません（{url}）: {getattr(exc, 'reason', exc)}。起動しているか確かめてください"
         except (http.client.HTTPException, ValueError) as exc:

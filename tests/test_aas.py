@@ -17,12 +17,13 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from company import aas, runner, server  # noqa: E402
+from company import aas, loop, runner, server  # noqa: E402
 from company import config as config_module  # noqa: E402
 from company import tools as toolkit  # noqa: E402
 from company.loop import run_loop  # noqa: E402
@@ -153,8 +154,10 @@ class AasMcpClientTest(unittest.TestCase):
 class FakeAas:
     """/api/send で受け付け、/api/events で返事を流す偽の AdaptiveAIStudio。"""
 
-    def __init__(self, reply: str = "直しました", refuse: str | None = None):
+    def __init__(self, reply: str = "直しました", refuse: str | None = None, endings: list[list[dict]] | None = None):
+        """endings は、返事を流し終えたあとの出来事を、依頼の回ごとに並べたもの。無ければ busy:false だけで終える。"""
         outer = self
+        endings = endings or [[{"type": "busy", "busy": False, "conversationId": "c1"}]]
         self.sent: list[dict] = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -184,7 +187,7 @@ class FakeAas:
                         {"type": "session", "conversationId": cid, "event": {"type": "text", "delta": reply[:3]}},
                         {"type": "session", "conversationId": "other", "event": {"type": "text", "delta": "無関係"}},
                         {"type": "session", "conversationId": cid, "event": {"type": "text", "delta": reply[3:]}},
-                        {"type": "busy", "busy": False, "conversationId": cid},
+                        *endings[min(len(outer.sent), len(endings)) - 1],
                     ]:
                         self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
                         self.wfile.flush()
@@ -240,10 +243,81 @@ class AasProviderTest(unittest.TestCase):
             fake.close()
         self.assertIn("モデルがありません", str(ctx.exception))
 
+    # 終わり方の出来事。形は AdaptiveAIStudio の src/core/session.ts（finished、settled）と src/ui/server.ts（busy、log）に合わせる
+    IDLE = {"type": "busy", "busy": False, "conversationId": "c1"}
+
+    @classmethod
+    def _ended(cls, reason: str, detail: str = "") -> list[dict]:
+        return [{"type": "session", "conversationId": "c1", "event": {"type": "finished", "reason": reason, "detail": detail}},
+                {"type": "session", "conversationId": "c1", "event": {"type": "settled", "reason": reason, "verified": False}},
+                cls.IDLE]
+
+    def _run(self, *endings: list[dict]):
+        """会社の 1 役職として回す。やり直しの間だけ待たない。"""
+        fake = FakeAas("途中までの答え", endings=list(endings))
+        events: list[dict] = []
+        try:
+            with mock.patch.object(loop, "RETRY_WAITS", (0, 0)):
+                result = run_loop(aas.AasProvider(fake.url), "sys", "task", {}, events.append, role="builder")
+        finally:
+            fake.close()
+        return result, fake.sent, " ".join(e.get("text", "") for e in events if e["type"] == "error")
+
+    def test_unfinished_answer_is_not_done(self):
+        """終わりの合図の前に流れが切れた返事と、相手が終わっていないと言った返事は、完了にしない。"""
+        cases = {"流れが切れた": ([], "途中で切れ"),
+                 "回数の上限": (self._ended("maxTurns", "60ターンに到達しました。"), "60ターン"),
+                 "止められた": (self._ended("aborted"), "止められ"),
+                 "始められない": ([{"type": "log", "level": "error", "text": "記録を読めない"}, self.IDLE], "記録を読めない")}
+        for name, (ending, why) in cases.items():
+            with self.subTest(name):
+                result, _, error = self._run(ending)
+                self.assertEqual((result.stopped_reason, result.final_text), ("error", ""))
+                self.assertIn(why, error)
+
+    def test_temporary_failure_is_asked_again(self):
+        """一時の失敗（流れの切れ、相手の先の制限）はやり直し、直らない失敗（鍵の誤り）はやり直さない。"""
+        done = self._ended("completed")
+        for name, ending in {"流れが切れた": [], "制限": self._ended("failed", "rate_limited: 混んでいます（3 秒）")}.items():
+            with self.subTest(name):
+                result, sent, _ = self._run(ending, done)
+                self.assertEqual((result.stopped_reason, result.final_text, len(sent)), ("done", "途中までの答え", 2))
+        result, sent, error = self._run(self._ended("failed", "auth: 鍵が違います（1 秒）"), done)
+        self.assertEqual((result.stopped_reason, len(sent)), ("error", 1))
+        self.assertIn("鍵が違います", error)
+
+    def test_answer_cut_at_the_output_limit_is_rewritten(self):
+        """出力の上限で切れた返事は、ほかのモデルと同じく、短く書き直させる。"""
+        cut = self._ended("noProgress", "返事が出力の上限で切れました（2 回続きを求めましたが、言い終えませんでした）。")
+        result, sent, _ = self._run(cut, self._ended("completed"))
+        self.assertEqual((result.stopped_reason, len(sent)), ("done", 2))
+        self.assertIn("短く書き直して", sent[1]["text"])
+
+    def test_silent_partner_is_an_error_and_not_sent_twice(self):
+        """黙ったままの相手は、まだ働いているかもしれない。理由を出して終え、同じ依頼を 2 回送らない。"""
+        fake = FakeAas()
+        try:
+            with mock.patch.object(aas.urllib.request, "urlopen", side_effect=self._quiet(aas.urllib.request.urlopen)):
+                result = run_loop(aas.AasProvider(fake.url), "sys", "task", {}, lambda e: None, role="builder")
+        finally:
+            fake.close()
+        self.assertEqual((result.stopped_reason, len(fake.sent)), ("error", 1))
+
+    @staticmethod
+    def _quiet(real):
+        def opener(req, timeout=None):
+            resp = real(req, timeout=timeout)
+            if "/api/events?" in req.full_url:
+                resp.read()  # 偽の相手に最後まで書かせてから、黙ったことにする
+                resp.readline = mock.Mock(side_effect=TimeoutError("timed out"))
+            return resp
+        return opener
+
     def test_unreachable_is_explained(self):
         with self.assertRaises(ProviderError) as ctx:
             aas.AasProvider("http://127.0.0.1:9").list_models()
         self.assertIn("起動しているか", str(ctx.exception))
+        self.assertEqual(ctx.exception.kind, "unavailable")
 
 
 if __name__ == "__main__":
