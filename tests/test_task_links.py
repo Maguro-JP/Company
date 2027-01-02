@@ -59,6 +59,13 @@ class TaskLinksTest(TaskLinksBase):
         self.assertEqual(task_links.push_done(done, http), "closed")
         self.assertEqual(http.calls[-1][:2], ("POST", "https://api.todoist.com/api/v1/tasks/A1/close"))
 
+    def test_a_task_without_a_title_does_not_stop_the_rest(self):
+        task_links.add("github", token="t", target="o/r")
+        rows = [{"number": 1, "title": "先"}, {"number": 2, "title": "  "}, {"number": 3, "title": "後"}]
+        got = task_links.sync_all(http=lambda *a: rows)[0]
+        self.assertEqual(got.get("added"), 3, got)
+        self.assertEqual([t["title"] for t in tasks.listing()], ["先", "（題の無い仕事 2）", "後"])
+
     def test_github_issues_skip_pull_requests_and_close_with_comment(self):
         self.assertIn("error", task_links.add("github", target="no-slash"))
         task_links.add("github", token="t", target="o/r")

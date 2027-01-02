@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import partners, tasks
+from . import net, partners, tasks
 from .config import DATA_DIR
 
 LINKS_PATH = DATA_DIR / "task_links.json"
@@ -42,7 +42,7 @@ Http = Callable[[str, str, dict[str, str], bytes | None], Any]
 def _http(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> Any:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with net.urlopen(req, timeout=TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"HTTP {exc.code}（鍵や置き場を確かめてください）") from exc
@@ -243,7 +243,9 @@ def pull(link: dict[str, Any], http: Http = _http, tasks_path: Path | None = Non
             try:
                 for it in items:
                     if it["ext_id"] not in marks and it["ext_id"] not in active:
-                        row = tasks.add(it["title"], link.get("role") or "ceo", it["note"], by=link["name"],
+                        # 題の無い仕事が 1 件あるだけで、後ろの仕事まで取り込めなくならないようにする
+                        title = it["title"] if str(it["title"] or "").strip() else f"（題の無い仕事 {it['ext_id']}）"
+                        row = tasks.add(title, link.get("role") or "ceo", it["note"], by=link["name"],
                                         priority=it["priority"], path=tasks_path, source=link["id"], ext_id=it["ext_id"])
                         if "error" in row:
                             raise RuntimeError(row["error"])

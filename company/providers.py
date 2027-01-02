@@ -19,6 +19,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from . import net
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -178,7 +180,7 @@ class OpenAICompatibleProvider:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            with net.urlopen(req, timeout=timeout or self.timeout) as resp:
                 return read_reply(url, resp.read())
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")

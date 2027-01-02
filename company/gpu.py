@@ -23,7 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import net, paths
 
 PARTS: list[dict[str, Any]] = [
     {"name": "llama_cpp_python-0.3.4-cu124", "bytes": 443367954, "sha256": "",
@@ -113,7 +113,7 @@ def _download(part: dict[str, Any], dest: Path) -> None:
         start = 0
     if start < part["bytes"]:
         req = urllib.request.Request(part["url"], headers={"Range": f"bytes={start}-"} if start else {})
-        with urllib.request.urlopen(req, timeout=60) as resp, dest.open("ab" if start and resp.status == 206 else "wb") as fh:
+        with net.urlopen(req, timeout=60) as resp, dest.open("ab" if start and resp.status == 206 else "wb") as fh:
             if start and resp.status != 206:
                 with _LOCK:
                     _STATE["done"] -= start
@@ -193,7 +193,7 @@ def check_sources(timeout: float = 20.0) -> list[dict[str, Any]]:
         row: dict[str, Any] = {"name": part["name"], "bytes": part["bytes"], "ok": False}
         try:
             req = urllib.request.Request(part["url"], method="HEAD")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with net.urlopen(req, timeout=timeout) as resp:
                 row["remote_bytes"] = int(resp.headers.get("Content-Length") or 0)
                 row["ok"] = row["remote_bytes"] == part["bytes"]
         except Exception as exc:  # noqa: BLE001

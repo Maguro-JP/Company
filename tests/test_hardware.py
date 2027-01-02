@@ -1,3 +1,5 @@
+"""機械の力の見積もりと、手元のエンジンの検出の検証。"""
+
 import unittest
 from pathlib import Path
 from unittest import mock

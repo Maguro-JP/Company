@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from . import net
 from .providers import ProviderError, ToolCall, ToolSpec, Turn, explain_network_error, http_error, read_reply
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -26,7 +27,7 @@ def _request(method: str, path: str, api_key: str, payload: dict | None = None,
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with net.urlopen(req, timeout=timeout) as resp:
             return read_reply(url, resp.read())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")

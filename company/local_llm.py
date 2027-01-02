@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import net, paths
 from .providers import ProviderError, ToolCall, ToolSpec, Turn
 
 MODELS_DIR = paths.models_dir()   # 配布版と Windows は共有の C:\LLM\gguf、開発中は data/models
@@ -193,7 +193,7 @@ class DownloadManager:
                     return
                 start = 0
             req = urllib.request.Request(entry["url"], headers={"Range": f"bytes={start}-"} if start else {})
-            with urllib.request.urlopen(req, timeout=60) as resp, partial.open("ab" if start else "wb") as fh:
+            with net.urlopen(req, timeout=60) as resp, partial.open("ab" if start else "wb") as fh:
                 d.done = start if resp.status == 206 else 0
                 if resp.status != 206 and start:
                     fh.seek(0); fh.truncate()
@@ -408,7 +408,7 @@ def _count_tokens(engine, text: str) -> int:
     if tokenize is not None:
         try:
             return len(tokenize(text.encode("utf-8"), add_bos=False))
-        except Exception:
+        except Exception:  # noqa: BLE001  数は目安にだけ使う。数えられなければ、下の概算に落ちる
             pass
     return max(1, len(text) // 4) if text else 0
 

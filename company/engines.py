@@ -13,6 +13,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from . import net
 from .providers import NATIVE, PRESETS
 
 PROBE_TIMEOUT = 0.8
@@ -35,7 +36,7 @@ def probe(entry: dict[str, Any], timeout: float = PROBE_TIMEOUT) -> dict[str, An
     out = {**entry, "alive": False, "models": []}
     try:
         req = urllib.request.Request(_models_url(entry), headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with net.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
         items = data.get("data") if isinstance(data, dict) else data
         if isinstance(items, list):

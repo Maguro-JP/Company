@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from company import updater  # noqa: E402
+from company import net, updater  # noqa: E402
 
 BODY = b"fake setup body" * 1000
 
@@ -28,9 +28,10 @@ class DownloadDigestTest(unittest.TestCase):
         (src / "Company-Setup.exe").write_bytes(BODY)
         self.url = (src / "Company-Setup.exe").as_uri()
         self.out = self.tmp / "updates"
-        p = mock.patch.object(updater, "updates_dir", return_value=self.out)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (mock.patch.object(updater, "updates_dir", return_value=self.out),
+                  mock.patch.object(net, "ALLOWED_SCHEMES", ("http", "https", "file"))):   # 配布元の代わりに、手元のファイルを置く
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_mismatched_digest_raises_and_leaves_nothing(self) -> None:
         with self.assertRaises(updater.DigestMismatch) as cm:

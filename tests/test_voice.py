@@ -1,3 +1,5 @@
+"""声で指示する仕組みの検証（本物のマイクは使わない）。"""
+
 import sys
 import unittest
 

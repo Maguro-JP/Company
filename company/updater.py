@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths
+from . import net, paths
 
 REPO = "maguro-jp/company"
 log = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ def check(url: str = URL, timeout: float = 8.0, quiet: bool = True) -> dict[str,
     quiet=False なら、確かめられないときは例外のまま返す（押したのに「最新です」と出さない）。"""
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "Company"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with net.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
     except Exception:
         if not quiet:
@@ -89,7 +89,7 @@ def download(url: str, on_progress: Callable[[int, int], None] | None = None,
     LAST_DOWNLOAD.update(path=None, verified=False)
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "Company"})
-    with urllib.request.urlopen(req, timeout=60) as r, part.open("wb") as fh:
+    with net.urlopen(req, timeout=60) as r, part.open("wb") as fh:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
         while True:

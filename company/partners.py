@@ -347,7 +347,7 @@ def get(partner_id: str) -> dict[str, Any] | None:
 
 def _http_get(url: str, timeout: float = PROBE_TIMEOUT) -> tuple[int, str]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with net.urlopen(req, timeout=timeout) as resp:
         # 全部は読まない。送り続けて終わらない口だと、生きているかを見るだけで戻らなくなる
         return resp.status, resp.read1(65536).decode("utf-8", errors="replace")
 

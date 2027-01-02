@@ -1469,7 +1469,8 @@
   }
   $('taskForm').addEventListener('submit', async ev => {
     ev.preventDefault();
-    const title = $('taskTitle').value.trim(); if (!title) return;
+    const box = $('taskTitle'), title = box.value.trim(); if (!title || box.readOnly) return;
+    box.readOnly = true;   // 返事を待つ間にもう 1 回押しても、同じ仕事を 2 つ積まない
     try {
       const response = await ask('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
@@ -1477,7 +1478,7 @@
       if (!response.ok || result.error) { toast(result.error || 'タスクを追加できませんでした'); return; }
     } catch {
       toast('タスクを追加できませんでした'); return;
-    }
+    } finally { box.readOnly = false; }
     $('taskTitle').value = ''; $('taskNight').checked = false; loadTasks();
   });
   const LINK_HINT = {

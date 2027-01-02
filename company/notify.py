@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from . import net
+
 TIMEOUT_SEC = 10
 EXCERPT = 400
 
@@ -41,7 +43,7 @@ def send(url: str, message: str) -> None:
     payload = json.dumps({"text": message, "content": message}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
+        with net.urlopen(req, timeout=TIMEOUT_SEC) as resp:
             if resp.status >= 300:
                 raise RuntimeError(f"HTTP {resp.status}")
     except urllib.error.HTTPError as exc:

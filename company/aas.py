@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from . import net
 from .providers import KIND_TEXT, ProviderError, ToolCall, ToolSpec, Turn, classify_http_error, explain_network_error, read_reply
 
 DEFAULT_URL = "http://127.0.0.1:4174"
@@ -51,7 +52,7 @@ def _json(url: str, payload: dict | None = None, timeout: float = 30) -> tuple[i
     req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with net.urlopen(req, timeout=timeout) as resp:
             body = resp.read()
             return resp.status, (read_reply(url, body) if body else {})
     except urllib.error.HTTPError as exc:
@@ -138,7 +139,7 @@ class AasProvider:
             raise _unfinished(reason or "error", detail or trouble)
 
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with net.urlopen(req, timeout=60) as resp:
                 buf = b""
                 while time.time() < deadline:
                     chunk = resp.readline()

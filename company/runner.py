@@ -190,7 +190,8 @@ def _keep_role_extras(roles: dict[str, Any], was: dict[str, Any], old: str, new:
 def _check_secrets(patch: dict[str, Any]) -> None:
     """伏せ字の印が混ざった鍵は、画面や API の返事を写しただけの物で、鍵ではない。保存すると、本物の鍵が消える。"""
     found = [("鍵", patch.get("api_key")), ("通知の URL", patch.get("webhook_url"))]
-    found += [(f"{role} の鍵", over.get("api_key")) for role, over in (patch.get("roles") or {}).items() if isinstance(over, dict)]
+    roles = patch.get("roles") if isinstance(patch.get("roles"), dict) else {}
+    found += [(f"{role} の鍵", over.get("api_key")) for role, over in roles.items() if isinstance(over, dict)]
     for label, value in found:
         if KEPT in str(value or ""):
             raise ValueError(f"{label}に伏せ字（{KEPT}）が混ざっています。変えるなら全部を打ち直し、変えないなら伏せ字のまま送ってください")

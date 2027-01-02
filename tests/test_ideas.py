@@ -1,3 +1,5 @@
+"""社員が案を出して選ぶ仕組みの検証。"""
+
 import os as _os
 import sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))

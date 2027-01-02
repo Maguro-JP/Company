@@ -1,3 +1,5 @@
+"""GPU 版の内蔵エンジンの取得と切り替えの検証。"""
+
 import io
 import json
 import os
