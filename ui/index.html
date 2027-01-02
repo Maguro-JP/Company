@@ -1463,7 +1463,8 @@
   $('linkSync').addEventListener('click', async () => {
     const r = await linkPost({sync: true});
     const n = (r.synced || []).reduce((a, x) => a + (x.added || 0), 0);
-    toast(`${n} 件取り込みました`);
+    const bad = (r.synced || []).find(x => x.error);
+    toast(bad ? `同期できない所があります: ${bad.error}` : `${n} 件取り込みました`);
   });
   async function phone(post) {
     let d;

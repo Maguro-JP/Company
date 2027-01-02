@@ -182,7 +182,8 @@ def _now() -> str:
 
 
 def add(title: str, role: str = "", note: str = "", by: str = "owner", priority: int = 2,
-        path: Path | None = None, kind: str = "その他", night: bool = False) -> dict[str, Any]:
+        path: Path | None = None, kind: str = "その他", night: bool = False, **origin: str) -> dict[str, Any]:
+    """origin は、外のタスク管理から来た仕事の出どころ（source と ext_id）。"""
     try:
         title, note = _title(title), _text("" if note is None else note, "補足", 2000)
         priority = _number(2 if priority is None else priority)
@@ -195,7 +196,7 @@ def add(title: str, role: str = "", note: str = "", by: str = "owner", priority:
            "role": KINDS[kind] if not role or role_error(role) else role,
            "kind": kind, "night": bool(night),
            "by": by, "priority": priority, "status": "todo",
-           "created": _now(), "updated": _now(), "run_id": None, "result": ""}
+           "created": _now(), "updated": _now(), "run_id": None, "result": "", **origin}
     with _LOCK:
         try:
             rows = _load(path, strict=True)
@@ -249,6 +250,22 @@ def update(task_id: str, path: Path | None = None, **fields: Any) -> dict[str, A
     if fields.get("status") == "done" and row.get("source") and path is None:
         _push_done(row)
     return row
+
+
+def close_ended(source: str, ext_ids: set[str], path: Path | None = None) -> int:
+    """外のタスク管理の側で終わった仕事のうち、まだ始めていない物を完了にする。閉じた件数を返す。
+
+    update を使わないのは、向こうへの書き戻しを起こさないためと、社員が始めた瞬間の仕事を完了にしないため。"""
+    with _LOCK:
+        rows = _load(path, strict=True)
+        ended = [r for r in rows if r["status"] == "todo" and r.get("source") == source and str(r.get("ext_id")) in ext_ids]
+        for row in ended:
+            row.update(status="done", result="向こうで終わりました", updated=_now())
+            row.pop("tries", None)
+            row.pop("retry_at", None)
+        if ended:
+            _save(rows, path)
+    return len(ended)
 
 
 def _push_done(row: dict[str, Any]) -> None:

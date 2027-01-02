@@ -110,24 +110,21 @@ def _night_job(now: datetime, day: Day, busy: bool, todo: dict[str, Any] | None,
 
 def _settle_ideas(now: datetime) -> None:
     """取り組んだ案を、実行の終わり方に合わせて済みか失敗にする。一時の失敗は採用のまま残し、時間を置いてやり直す。"""
-    rows, changed = ideas._load(), False
-    for row in rows:
-        if row.get("status") != "adopted" or not row.get("run_id"):
-            continue
-        run = runner.REGISTRY.get(row["run_id"])
-        if run is not None and run.status == "running":
-            continue
-        changed = True
-        row["run_id"] = None   # 再起動で実行の記録が消えていたら、採用のまま残してやり直す
-        if run is None:
-            continue
-        error = tasks.run_error(run)
-        if run.status == "error" and tasks.is_temporary(error):
-            row.update(tasks.retry_fields(row, error, now, waiting="adopted"))
-        else:
-            row.update(status="done" if run.status == "done" else "failed", result=error)
-    if changed:
-        ideas._save(rows)
+    with ideas.editing() as rows:
+        for row in rows:
+            if row.get("status") != "adopted" or not row.get("run_id"):
+                continue
+            run = runner.REGISTRY.get(row["run_id"])
+            if run is not None and run.status == "running":
+                continue
+            row["run_id"] = None   # 再起動で実行の記録が消えていたら、採用のまま残してやり直す
+            if run is None:
+                continue
+            error = tasks.run_error(run)
+            if run.status == "error" and tasks.is_temporary(error):
+                row.update(tasks.retry_fields(row, error, now, waiting="adopted"))
+            else:
+                row.update(status="done" if run.status == "done" else "failed", result=error)
 
 
 def _adopted() -> list[dict[str, Any]]:
@@ -171,11 +168,10 @@ def _give_up(job: dict[str, Any], reason: str) -> None:
     if job["kind"] == "task":
         tasks.update(job["id"], status="failed", result=reason)
         return
-    rows = ideas._load()
-    for row in rows:
-        if row["id"] == job["id"]:
-            row.update(status="failed", result=reason)
-    ideas._save(rows)
+    with ideas.editing() as rows:
+        for row in rows:
+            if row["id"] == job["id"]:
+                row.update(status="failed", result=reason)
 
 
 def _put_off(job: dict[str, Any], reason: str, now: datetime) -> None:
@@ -185,11 +181,10 @@ def _put_off(job: dict[str, Any], reason: str, now: datetime) -> None:
             if row["id"] == job["id"]:
                 tasks.update(row["id"], **tasks.retry_fields(row, reason, now))
     elif job["kind"] == "idea":
-        rows = ideas._load()
-        for row in rows:
-            if row["id"] == job["id"]:
-                row.update(tasks.retry_fields(row, reason, now, waiting="adopted"))
-        ideas._save(rows)
+        with ideas.editing() as rows:
+            for row in rows:
+                if row["id"] == job["id"]:
+                    row.update(tasks.retry_fields(row, reason, now, waiting="adopted"))
 
 
 def _do(job: dict[str, Any], day: Day) -> None:
@@ -203,12 +198,13 @@ def _do(job: dict[str, Any], day: Day) -> None:
         ideas.generate()
         return
     if job["kind"] == "idea":
-        rows = ideas._load()
-        row = next(r for r in rows if r["id"] == job["id"])
+        row = next(r for r in ideas._load() if r["id"] == job["id"])
         instruction = row["text"] if row.get("kind") == "提案" else f"次の問いを考え、答えを 3 行以内で書いてください。{row['text']}"
         run = _start(job["target"], instruction)
-        row["run_id"] = run.id   # 済みにするのは、この実行が終わってから（_settle_ideas）
-        ideas._save(rows)
+        with ideas.editing() as rows:
+            for r in rows:
+                if r["id"] == job["id"]:
+                    r["run_id"] = run.id   # 済みにするのは、この実行が終わってから（_settle_ideas）
     elif job["kind"] == "task":
         row = next(r for r in tasks.listing("todo") if r["id"] == job["id"])
         run = _start(job["target"], tasks.instruction_for(row))
