@@ -20,7 +20,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -30,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .proc import hidden
+from .proc import POLL_SEC, hidden, kill_tree, stop_requested
 from . import net, paths
 from .config import ROOT
 from .providers import ToolSpec
@@ -411,20 +410,8 @@ class PartnerTimeout(PartnerError):
     """相手が上限の時間まで黙っていた。"""
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """起こした処理を、その子ごと止める。.bat やシェルで包んだ相手は、包みだけ止めても中身が
-    パイプを握ったまま残り、読み取りが終わらない。"""
-    if sys.platform == "win32":
-        try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, **hidden())
-        except (OSError, subprocess.TimeoutExpired):
-            pass  # 下の kill で、少なくとも起こした処理は止める
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # start_new_session で起こしているので、組の番号は pid と同じ
-        except OSError:
-            pass  # もう終わっている
-    proc.kill()
+class PartnerStopped(PartnerTimeout):
+    """相手を待つ間に「止める」が押された。相手の終わりを待たないのは、時間切れと同じ。"""
 
 
 class McpClient:
@@ -483,7 +470,7 @@ class McpClient:
             except (OSError, subprocess.TimeoutExpired):
                 force = True
         if force:
-            _kill_tree(proc)
+            kill_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -515,7 +502,11 @@ class McpClient:
         t = threading.Thread(target=work, daemon=True)
         self._readers.append(t)
         t.start()
-        t.join(timeout=max(0.0, seconds))
+        deadline = time.monotonic() + seconds
+        while t.is_alive() and (left := deadline - time.monotonic()) > 0:
+            if stop_requested():
+                raise PartnerStopped(f"MCP の {what} を待つ間に止められました")
+            t.join(timeout=min(POLL_SEC, left))
         if not box:
             raise PartnerTimeout(f"MCP が {what} に答えません（時間切れ）")
         self._readers.remove(t)

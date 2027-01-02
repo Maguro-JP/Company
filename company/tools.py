@@ -10,11 +10,12 @@ import re
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 from . import paths
-from .proc import hidden
+from .proc import POLL_SEC, hidden, kill_tree, stop_requested
 from .config import ROOT
 from .providers import ToolSpec
 
@@ -93,16 +94,42 @@ def list_files(args: dict[str, Any]) -> str:
     return "\n".join(found) if found else "（該当なし）"
 
 
-def _run(command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+class _Stopped(Exception):
+    """コマンドの途中で「止める」が押された。"""
+
+
+def _run(command: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """コマンドを動かす。時間切れと「止める」では、シェルの子も孫も一緒に止める。
+
+    subprocess.run の時間切れはシェルだけを止めるので、シェルが起こしたテストやサーバーが残り続けた。"""
+    proc = subprocess.Popen(
         command,
         shell=True,
         cwd=str(ROOT),
-        capture_output=True,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=COMMAND_TIMEOUT_SEC, **hidden())
+        start_new_session=sys.platform != "win32", **hidden())
+    deadline = time.monotonic() + COMMAND_TIMEOUT_SEC
+    while True:
+        try:
+            out, err = proc.communicate(timeout=POLL_SEC)
+            return subprocess.CompletedProcess(command, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            stopped = stop_requested()
+            if not stopped and time.monotonic() < deadline:
+                continue
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass  # OS が止めきれない処理を待ち続けない
+        if stopped:
+            raise _Stopped
+        raise subprocess.TimeoutExpired(command, COMMAND_TIMEOUT_SEC)
 
 
 def _tests_block_commit(command: str) -> str | None:
@@ -131,20 +158,13 @@ def _command_env() -> dict[str, str]:
 
 def run_command(args: dict[str, Any]) -> str:
     command = args["command"]
-    refusal = _tests_block_commit(command)
-    if refusal:
-        return _clip(refusal)
     try:
-        proc = subprocess.run(
-                command,
-            shell=True,
-            cwd=str(ROOT),
-            env=_command_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=COMMAND_TIMEOUT_SEC, **hidden())
+        refusal = _tests_block_commit(command)
+        if refusal:
+            return _clip(refusal)
+        proc = _run(command, _command_env())
+    except _Stopped:
+        return f"止められたので、途中でやめました: {command}"
     except subprocess.TimeoutExpired:
         return f"タイムアウト（{COMMAND_TIMEOUT_SEC}秒）: {command}"
     out = proc.stdout

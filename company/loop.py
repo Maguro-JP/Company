@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .proc import POLL_SEC, current_stop
 from .providers import Provider, ProviderError, ToolCall, Turn
 from .tools import ToolFn, ToolSpec
 
@@ -37,7 +38,39 @@ def _wait(stop: threading.Event | None, seconds: float) -> bool:
 
 
 class _Stopped(Exception):
-    """やり直しを待つ間に止められた。"""
+    """答えか道具を待つ間に止められた。"""
+
+
+TOOL_STOP_GRACE = 15.0   # 推測の値。止めた道具の後始末（子の処理を止める）を待つ上限。kill_tree と後の待ちの合計に合わせる
+
+
+def _until_stopped(fn: Callable[[], Any], stop: threading.Event | None, grace: float = 0.0) -> Any:
+    """fn を別のスレッドで動かして待つ。待つ間に止められたら _Stopped で戻る。
+
+    返事を待つ HTTP も、重みを読み込むエンジンも、途中で割り込めない。呼んだスレッドで待つと、終わるまで「止める」を見られない。
+    grace は、止めたあとに fn が自分で片付けて終わるのを待つ秒数。それでも終わらなければ、待たずに置いていく（結果は捨てる）。"""
+    if stop is None:
+        return fn()
+    box: list[tuple[bool, Any]] = []
+
+    def work() -> None:
+        current_stop.set(stop)
+        try:
+            box.append((True, fn()))
+        except BaseException as exc:  # noqa: BLE001  呼んだ側のスレッドで上げ直す
+            box.append((False, exc))
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if stop.is_set():
+            worker.join(timeout=grace)
+            raise _Stopped
+        worker.join(timeout=POLL_SEC)
+    ok, value = box[0]
+    if not ok:
+        raise value
+    return value
 
 
 @dataclass
@@ -134,24 +167,29 @@ def run_loop(
     turn_box = {"n": 0}
 
     def on_delta(delta: str) -> None:
+        if stop is not None and stop.is_set():
+            raise _Stopped  # 流しているプロバイダの生成を、ここでやめさせる
         emit({"type": "delta", "role": role, "text": delta, "turn": turn_box["n"]})
 
     # 流せるプロバイダ（内蔵エンジン）だけが見る。他は属性を無視する
     provider.on_delta = on_delta  # type: ignore[attr-defined]
+
+    def complete(messages: list[Any], offered: list[ToolSpec]) -> Turn:
+        return _until_stopped(lambda: provider.complete(system, messages, offered, temperature), stop)
 
     def ask(messages: list[Any], offered: list[ToolSpec]) -> Turn:
         """モデルに聞く。一時の失敗だけ、間を空けてやり直す（道具はやり直さないので、書き込みが 2 回になることは無い）。"""
         began = _now()
         for seconds in RETRY_WAITS:
             try:
-                return provider.complete(system, messages, offered, temperature)
+                return complete(messages, offered)
             except ProviderError as exc:
                 if exc.kind not in RETRY_KINDS or _now() - began > RETRY_TOTAL_SECONDS:
                     raise
                 emit({"type": "status", "role": role, "text": f"{seconds} 秒待ってから、もう一度聞きます: {exc}"})
             if _wait(stop, seconds):
                 raise _Stopped
-        return provider.complete(system, messages, offered, temperature)
+        return complete(messages, offered)
 
     def stopped(turns: int) -> LoopResult:
         emit({"type": "status", "role": role, "text": "停止しました"})
@@ -283,6 +321,8 @@ def run_loop(
 
         results: list[tuple[ToolCall, str]] = []
         for call in result.tool_calls:
+            if stop is not None and stop.is_set():  # 同じ返事の残りの道具（書き込みなど）も動かさない
+                return stopped(turn)
             tool_calls_total += 1
             emit({"type": "tool_call", "role": role, "name": call.name, "args": _args_preview(call.arguments), "turn": turn})
             entry = tools.get(call.name)
@@ -291,7 +331,9 @@ def run_loop(
             else:
                 _, fn = entry
                 try:
-                    output = fn(call.arguments)
+                    output = _until_stopped(lambda: fn(call.arguments), stop, TOOL_STOP_GRACE)
+                except _Stopped:
+                    return stopped(turn)
                 except (KeyError, TypeError) as exc:
                     output = f"引数が不正です: {exc}"
                 except PermissionError as exc:
