@@ -57,7 +57,7 @@ BUILD_TASK = """
 product/ にあるプロダクトを、顧客にとって価値が1つ増える状態にしてください。
 何を作るかはあなたが決めます。ただし、以下を満たすまでが1タスクです。
 
-1. list_files と read_file で現状を把握する
+1. list_files（pattern は product/**）と read_file で現状を把握する
 2. 実装する（write_file。直すだけなら edit_file）
 3. product/tests/ にテストを足す
 4. run_command で `cd product && python -m unittest discover -s tests` を実行し、通ることを確認する

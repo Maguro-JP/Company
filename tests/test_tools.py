@@ -272,14 +272,20 @@ class ListFilesDirectoryTest(unittest.TestCase):
             self.assertEqual(toolkit.list_files({"pattern": "nothing"}), "（該当なし）")
             self.assertIn("docs/sub/a.md", toolkit.read_file({"path": "docs"}))   # 読もうとしたときも、中をその場で見せる
 
-    def test_work_files_come_before_dot_directories(self):
+    def test_dot_directories_are_listed_only_when_named(self):
         """B-057: 3B の実装担当が、先頭に並んだ .claude の下の道具を読み続け、製品に触らなかった。"""
         tmp = Path(tempfile.mkdtemp())
-        for name in (".claude/skills/a.py", "product/app.py"):
-            (tmp / name).parent.mkdir(parents=True)
+        for name in (".claude/skills/a.py", ".gitignore", "product/app.py"):
+            (tmp / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp / name).write_text("x = 1", encoding="utf-8")
         with mock.patch.object(toolkit, "ROOT", tmp):
-            self.assertEqual(toolkit.list_files({"pattern": "**/*.py"}), "product/app.py\n.claude/skills/a.py")
+            got = toolkit.list_files({"pattern": "**/*.py"})
+            self.assertEqual(got.splitlines()[0], "product/app.py")
+            self.assertNotIn("skills/a.py", got)
+            self.assertIn("1 件は省きました", got)
+            self.assertEqual(toolkit.list_files({"pattern": ".claude/**/*.py"}), ".claude/skills/a.py")
+            self.assertEqual(toolkit.list_files({"pattern": ".claude"}), ".claude/skills/a.py")
+            self.assertEqual(toolkit.list_files({"pattern": "*"}), ".gitignore")   # 点で始まるファイルそのものは見せる
 
 
 class ListFilesBoundaryTest(unittest.TestCase):

@@ -177,17 +177,25 @@ def list_files(args: dict[str, Any]) -> str:
         pattern = f"{folder}/**/*"
     skip = {".git", "__pycache__", "node_modules", ".venv", "venv"}
     found = []
-    # 点で始まる場所（.claude など、開発の道具）は後ろに並べる。名前順だと先頭と 500 件を埋め、小さいモデルは先頭だけを読む
-    base = len(Path(ROOT).parts)
-    for path in sorted(ROOT.glob(pattern), key=lambda p: (any(x.startswith(".") for x in p.parts[base:]), p)):
+    # 点で始まる場所（.claude など、開発の道具）は、パターンで名指ししたときだけ見せる。始めの作業場では、**/*.py の答えが
+    # 全部 .claude の下になり、小さいモデルは製品ではなくその 1 つを読み続けた。省いた数は答えに書く
+    named = any(part.startswith(".") for part in PurePath(pattern).parts)
+    base, hidden = len(Path(ROOT).parts), 0
+    for path in sorted(ROOT.glob(pattern)):
         if any(part in skip for part in path.parts):
             continue
         if path.is_file() and _inside(path, root):   # 中に置いたリンクの先が外なら、名前も返さない
+            if not named and any(part.startswith(".") for part in path.parts[base:-1]):
+                hidden += 1
+                continue
             found.append(path.relative_to(ROOT).as_posix())
         if len(found) >= 500:
             found.append("...（500件で打ち切り）")
             break
-    return "\n".join(found) if found else ("（空のディレクトリです。中にファイルはありません）" if is_dir else "（該当なし）")
+    lines = found or ["（空のディレクトリです。中にファイルはありません）" if is_dir else "（該当なし）"]
+    if hidden:
+        lines.append(f"（点で始まるディレクトリの {hidden} 件は省きました。見るときは .claude/** のように名指しします）")
+    return "\n".join(lines)
 
 
 class _Stopped(Exception):
