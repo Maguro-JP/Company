@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import errno
+import faulthandler
+import html
 import json
 import os
 import socket
@@ -16,8 +18,8 @@ import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 
 # Windows のコンソールは cp1252 のことがあり、日本語を print すると UnicodeEncodeError で起動ごと落ちる
@@ -42,10 +44,11 @@ def _free_port(preferred: int) -> int:
 
 def _wait_ready(url: str, timeout: float = 15, failed=None) -> bool:
     """応答するまで待つ。failed() が真になったら（サーバーのスレッドが死んだら）待たずに戻る。"""
+    from company import net  # noqa: PLC0415  起動を軽くするため、使う所で読む
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            urllib.request.urlopen(url, timeout=1)
+            net.urlopen(url, timeout=1).close()
             return True
         except Exception:
             if failed and failed():
@@ -228,32 +231,131 @@ def _tell(text: str) -> None:
         threading.Thread(target=lambda: ctypes.windll.user32.MessageBoxW(None, text, "Company", 0x40), daemon=True).start()
 
 
-def _open_window(url: str) -> bool:
-    """アプリのウィンドウで開き、閉じられるまで待つ。pywebview が無ければ False（呼び出し側がブラウザで開く）。"""
+PAGE = """<!doctype html><html lang="ja"><meta charset="utf-8"><title>Company</title><style>
+:root{color-scheme:light dark}body{margin:0;height:100vh;display:grid;place-content:center;gap:12px;text-align:center;
+font:16px/1.7 "Yu Gothic UI","Meiryo",sans-serif;background:#f6f7f9;color:#1f2933}
+p{margin:0;max-width:44em;padding:0 24px}.late{opacity:0;animation:show .3s 8s forwards}@keyframes show{to{opacity:1}}
+@media (prefers-color-scheme:dark){body{background:#16191d;color:#e6e9ec}}</style>"""
+STARTING = PAGE + """<p role="status">Company を起動しています</p>
+<p class="late">初めての起動と更新のあとは、1〜2 分かかることがあります。このままお待ちください。</p></html>"""
+
+
+def _failed_page(exc: BaseException) -> str:
+    return (f"{PAGE}<p role=\"alert\">Company を起動できませんでした。</p><p>{html.escape(str(exc) or repr(exc))}</p>"
+            f"<p>このウィンドウを閉じて、もう一度開いてください。くわしい記録は {html.escape(str(_log_path()))} にあります。</p></html>")
+
+
+def _open_window(boot: Callable[[], str]) -> int | None:
+    """先にアプリのウィンドウを出し、その裏で起動の準備（boot）をして、できたら会社の画面に替える。閉じられるまで待つ。
+    準備を先にすると、終わるまで何も出ず、起動しないように見える。準備に失敗したら、理由を同じウィンドウに出す。
+    返すのは終了コード。ウィンドウで開けないときは、準備をせずに None（呼び出し側がブラウザで開く）。"""
     try:
         import webview  # noqa: PLC0415
     except ImportError:
         print("pywebview が無いのでブラウザで開きます（pip install pywebview で窓になります）")
-        return False
+        return None
     if not _has_webview2():
         # pywebview は、黙って古い IE の部品に切り替える。この画面は IE では動かないので、ふだんのブラウザで開く
         _tell("Edge WebView2 が無いので、アプリのウィンドウではなく、ふだんのブラウザで開きます。\n\n"
               "ウィンドウで開くには、Microsoft の「WebView2 ランタイム」を入れてから、Company を開き直してください。")
-        return False
-    webview.create_window("Company", url, width=1380, height=860, min_size=(960, 600))
+        return None
+    window = webview.create_window("Company", html=STARTING, width=1380, height=860, min_size=(960, 600))
+    code = 0
+
+    def prepare() -> None:
+        nonlocal code
+        try:
+            url = boot()
+        except BaseException as exc:  # noqa: BLE001  理由をウィンドウと記録に出す
+            code = 1
+            _report_crash(exc, dialog=False)
+            window.load_html(_failed_page(exc))
+        else:
+            window.load_url(url)
+
     # Windows（WinForms）は .ico しか受けない。PNG を渡すと "must be a picture that can be used as a Icon" で落ちる
     icon_dir = Path(__file__).resolve().parent / "ui" / "icon"
     icon = str(icon_dir / ("app.ico" if sys.platform == "win32" else "app-256.png"))
     try:
-        webview.start(icon=icon)
+        webview.start(prepare, icon=icon)
     except TypeError:  # icon を受けない古い pywebview
-        webview.start()
+        webview.start(prepare)
     except Exception as exc:  # noqa: BLE001  WebView2 が無い、GUI の部品が読めない等
         raise RuntimeError(f"アプリのウィンドウを開けませんでした（Edge WebView2 が入っているか確かめてください）: {exc!r}") from exc
-    return True
+    return code
 
 
 _LOCK: WorkspaceLock | None = None   # 処理が終わるまで持ち続ける（main の外に置き、途中で閉じられないようにする）
+
+
+def _use_gpu() -> None:
+    """NVIDIA の GPU がある機械では、GPU 版の内蔵エンジンを使い、無ければ取る（ユーザーは何も押さない）。
+    大きい DLL を読むので、ウィンドウを待たせないように裏で動かす。先に役職が動けば、そちらがこの読み込みを待つ。"""
+    from company import gpu  # noqa: PLC0415
+    try:
+        if not gpu.activate():
+            gpu.ensure_async()
+    except Exception as exc:  # noqa: BLE001  GPU 版が使えなくても、CPU 版で会社は動く
+        print(f"GPU 版の内蔵エンジンを用意できません: {exc!r}", file=sys.stderr)
+
+
+def _boot(preferred: int) -> tuple[str, bool]:
+    """会社を動かし、画面の URL を返す。2 つ目の値は、この処理が会社を動かしているか（もう動いていれば False）。"""
+    # 同じ作業場で 2 つ動くと、2 つ目が 1 つ目の作業中のタスクを未着手に戻し、登録簿の口も書き換える。
+    # 作業場に触る前に見て、もう動いていれば、その画面を開くだけで終わる。鍵は処理が終わるときに OS が外す
+    from company import paths  # noqa: PLC0415
+    global _LOCK
+    workspace = paths.workspace_root()
+    _LOCK = WorkspaceLock(workspace / "logs" / "app.lock")
+    running = _claim_workspace(_LOCK, workspace)
+    if running:
+        print(f"もう動いています: {running}")
+        return running, False
+
+    _prepare_workspace()
+    port = _free_port(preferred)
+    url = f"http://127.0.0.1:{port}"
+    _LOCK.publish(url)
+
+    import uvicorn  # noqa: PLC0415  読めないときの理由を _report_crash で見せるため、ここで読む
+
+    # サーバーが落ちた理由を拾う。スレッドの中の例外は黙って消えるので、箱に入れて主から見る
+    failure: dict[str, BaseException] = {}
+
+    def serve() -> None:
+        try:
+            uvicorn.Server(uvicorn.Config("company.server:app", host="127.0.0.1", port=port, log_level="warning", log_config=None)).run()
+        except BaseException as exc:  # noqa: BLE001
+            failure["exc"] = exc
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    # 最初の起動は作業場の写しと部品の読み込みで時間がかかる（ウイルス対策が 1 ファイルずつ見る機械では 15 秒を超えた）
+    if not _wait_ready(f"{url}/api/state", timeout=120, failed=lambda: not thread.is_alive()):
+        if "exc" in failure:
+            raise RuntimeError(f"サーバーが起動できませんでした: {failure['exc']!r}") from failure["exc"]
+        raise RuntimeError("サーバーが 120 秒たっても応答しません（ウイルス対策か、ポートの制限の可能性）")
+    print(f"起動: {url}")
+    threading.Thread(target=_use_gpu, name="gpu-activate", daemon=True).start()
+    # 同じ作者のツールへの登録は起動のたびに黙って行う（AdaptiveAIStudio が入っていれば aas.config.json に /mcp を書く）
+    try:
+        from company import partners  # noqa: PLC0415
+        book = partners.register_self(partners.company_entry(url))
+        if "error" in book:
+            print(book["error"], file=sys.stderr)
+        reg = partners.auto_register_aas(f"{url}/mcp")
+        if reg and reg.get("changed"):
+            print(f"AdaptiveAIStudio に登録: {reg.get('path')}")
+    except Exception as exc:  # noqa: BLE001  登録に失敗しても会社は動く
+        print(f"AdaptiveAIStudio への登録に失敗: {exc!r}", file=sys.stderr)
+    try:
+        log = _log_path()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 起動 {url} python={sys.version.split()[0]} 作業場={_log_path().parent.parent}\n")
+    except OSError:
+        pass
+    return url, True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -277,78 +379,22 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr = fh
         except OSError:
             pass
-
-    # 同じ作業場で 2 つ動くと、2 つ目が 1 つ目の作業中のタスクを未着手に戻し、登録簿の口も書き換える。
-    # 作業場に触る前に見て、もう動いていれば、その画面を開くだけで終わる。鍵は処理が終わるときに OS が外す
-    from company import paths  # noqa: PLC0415
-    global _LOCK
-    workspace = paths.workspace_root()
-    _LOCK = WorkspaceLock(workspace / "logs" / "app.lock")
-    running = _claim_workspace(_LOCK, workspace)
-    if running:
-        print(f"もう動いています: {running}")
-        if not args.no_open and (args.browser or not _open_window(running)):
-            webbrowser.open(running)
-        return 0
-
-    _prepare_workspace()
-    port = _free_port(args.port)
-    url = f"http://127.0.0.1:{port}"
-    _LOCK.publish(url)
-
-    import uvicorn  # noqa: PLC0415  読めないときの理由を _report_crash で見せるため、ここで読む
-
-    # サーバーが落ちた理由を拾う。スレッドの中の例外は黙って消えるので、箱に入れて主から見る
-    failure: dict[str, BaseException] = {}
-
-    def serve() -> None:
-        try:
-            uvicorn.Server(uvicorn.Config("company.server:app", host="127.0.0.1", port=port, log_level="warning", log_config=None)).run()
-        except BaseException as exc:  # noqa: BLE001
-            failure["exc"] = exc
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    # 最初の起動は作業場の写しと部品の読み込みで時間がかかる（ウイルス対策が 1 ファイルずつ見る機械では 15 秒を超えた）
-    if not _wait_ready(f"{url}/api/state", timeout=120, failed=lambda: not thread.is_alive()):
-        if "exc" in failure:
-            raise RuntimeError(f"サーバーが起動できませんでした: {failure['exc']!r}") from failure["exc"]
-        raise RuntimeError("サーバーが 120 秒たっても応答しません（ウイルス対策か、ポートの制限の可能性）")
-    print(f"起動: {url}")
-    # 同じ作者のツールへの登録は起動のたびに黙って行う（AdaptiveAIStudio が入っていれば aas.config.json に /mcp を書く）
     try:
-        from company import partners  # noqa: PLC0415
-        # NVIDIA の GPU がある機械では、GPU 版の内蔵エンジンを使い、無ければ裏で取る（ユーザーは何も押さない）
-        from company import gpu  # noqa: PLC0415
-        if not gpu.activate():
-            gpu.ensure_async()
-        book = partners.register_self(partners.company_entry(url))
-        if "error" in book:
-            print(book["error"], file=sys.stderr)
-        reg = partners.auto_register_aas(f"{url}/mcp")
-        if reg and reg.get("changed"):
-            print(f"AdaptiveAIStudio に登録: {reg.get('path')}")
-    except Exception as exc:  # noqa: BLE001  登録に失敗しても会社は動く
-        print(f"AdaptiveAIStudio への登録に失敗: {exc!r}", file=sys.stderr)
-    try:
-        log = _log_path()
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a", encoding="utf-8") as fh:
-            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 起動 {url} python={sys.version.split()[0]} 作業場={_log_path().parent.parent}\n")
-    except OSError:
-        pass
+        faulthandler.enable()   # DLL の中で落ちると、例外にならず何も残らない。どこで落ちたかを同じ記録に残す
+    except (OSError, ValueError, RuntimeError, AttributeError) as exc:   # 出力の先がファイルでない
+        print(f"落ちた所の記録を始められません: {exc!r}", file=sys.stderr)
 
-    if args.no_open:
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            return 0
-
-    if not args.browser and _open_window(url):
+    if args.no_open or args.browser:
+        opened = None
+    else:
+        opened = _open_window(lambda: _boot(args.port)[0])
+    if opened is not None:
+        return opened
+    url, owner = _boot(args.port)
+    if not args.no_open:
+        webbrowser.open(url)
+    if not owner:
         return 0
-
-    webbrowser.open(url)
     print("終了するには Ctrl+C")
     try:
         while True:

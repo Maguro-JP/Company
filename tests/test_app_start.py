@@ -12,7 +12,6 @@ import sys
 import tempfile
 import time
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import uvicorn  # noqa: E402
 
 import app  # noqa: E402
+from company import net  # noqa: E402
 
 
 class NoConsoleTest(unittest.TestCase):
@@ -93,18 +93,61 @@ class WorkspaceLockTest(unittest.TestCase):
         """2 つ目は、動いている口をアプリのウィンドウで開く。pywebview が無いときと --browser のときはブラウザで開く。"""
         url = "http://127.0.0.1:1234"
         for argv, window, browser in (([], True, False), ([], False, True), (["--browser"], True, True)):
+            shown: list[str] = []
+
+            def open_window(boot, window=window, shown=shown):
+                if not window:
+                    return None
+                shown.append(boot())
+                return 0
             with self.subTest(argv=argv, window=window), \
                  mock.patch.dict("os.environ", {"COMPANY_HOME": str(self.work)}), \
                  mock.patch.object(app, "_LOCK", None), mock.patch("builtins.print"), \
+                 mock.patch.object(app.faulthandler, "enable"), \
                  mock.patch.object(app, "_claim_workspace", return_value=url), \
                  mock.patch.object(app, "_prepare_workspace") as prepare, \
-                 mock.patch.object(app, "_open_window", return_value=window) as opened, \
+                 mock.patch.object(app, "_open_window", side_effect=open_window), \
                  mock.patch.object(app.webbrowser, "open") as browsed:
                 self.assertEqual(app.main(argv), 0)
                 prepare.assert_not_called()
-                self.assertEqual(opened.called, not argv)
-                self.assertEqual(browsed.called, browser)
-                (browsed if browser else opened).assert_called_with(url)
+                self.assertEqual(shown, [] if browser else [url])
+                self.assertEqual([c.args[0] for c in browsed.call_args_list], [url] if browser else [])
+
+
+class WindowFirstTest(unittest.TestCase):
+    """起動の準備が長くても失敗しても、先にウィンドウが出ていて、そこに様子が出る。"""
+
+    def _open(self, boot) -> tuple[int | None, mock.MagicMock, list[str]]:
+        seen: list[str] = []
+        webview = mock.MagicMock()
+        webview.create_window.side_effect = lambda *a, **k: (seen.append(k["html"]), mock.DEFAULT)[1]
+        webview.start.side_effect = lambda func, **_: func()
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, {"webview": webview}), \
+             mock.patch.dict("os.environ", {"COMPANY_HOME": d}), mock.patch.object(sys, "stderr"), \
+             mock.patch.object(app, "_has_webview2", return_value=True):
+            code = app._open_window(lambda: boot(seen))
+            log = Path(d) / "logs" / "app.log"
+            seen.append(log.read_text(encoding="utf-8") if log.exists() else "")
+        return code, webview.create_window.return_value, seen
+
+    def test_the_window_is_there_before_the_preparation(self):
+        def boot(seen):
+            self.assertIn("起動しています", seen[0])
+            return "http://127.0.0.1:1"
+        code, window, _ = self._open(boot)
+        self.assertEqual(code, 0)
+        window.load_url.assert_called_once_with("http://127.0.0.1:1")
+
+    def test_a_failure_is_shown_in_the_window_and_the_log(self):
+        def boot(_):
+            raise RuntimeError("応答しません <b>")
+        code, window, seen = self._open(boot)
+        self.assertEqual(code, 1)
+        window.load_url.assert_not_called()
+        page = window.load_html.call_args[0][0]
+        self.assertIn("応答しません &lt;b&gt;", page)
+        self.assertIn("app.log", page)
+        self.assertIn("応答しません", seen[-1])
 
 
 @unittest.skipUnless(shutil.which("git"), "git が無い")
@@ -172,11 +215,11 @@ class NoWebView2Test(unittest.TestCase):
         fake = mock.MagicMock()
         with mock.patch.dict(sys.modules, {"webview": fake}), mock.patch.object(app, "_tell") as tell:
             with mock.patch.object(app, "_has_webview2", return_value=False):
-                self.assertFalse(app._open_window("http://127.0.0.1:1"))
+                self.assertIsNone(app._open_window(lambda: "http://127.0.0.1:1"))
             fake.start.assert_not_called()
             self.assertIn("WebView2", tell.call_args[0][0])
             with mock.patch.object(app, "_has_webview2", return_value=True):
-                self.assertTrue(app._open_window("http://127.0.0.1:1"))
+                self.assertEqual(app._open_window(lambda: "http://127.0.0.1:1"), 0)
             fake.start.assert_called_once()
 
 
@@ -189,7 +232,8 @@ class SecondStartTest(unittest.TestCase):
         self.work = Path(tmp.name) / "ws"
         self.registry = Path(tmp.name) / "services.json"
         self.env = {**os.environ, "COMPANY_HOME": str(self.work), "MAGURO_SERVICES": str(self.registry),
-                    "HOME": tmp.name, "USERPROFILE": tmp.name, "PYTHONIOENCODING": "utf-8"}
+                    "HOME": tmp.name, "USERPROFILE": tmp.name, "PYTHONIOENCODING": "utf-8",
+                    "http_proxy": "http://127.0.0.1:9", "no_proxy": ""}   # 答えないプロキシ。自分のサーバーはプロキシを通さずに見る
 
     def _start(self) -> tuple[subprocess.Popen, str]:
         with socket.socket() as s:
@@ -231,7 +275,7 @@ class SecondStartTest(unittest.TestCase):
                       f"タスク={json.loads(book.read_text(encoding='utf-8'))[0]['status']}")
         self.assertEqual(json.loads(book.read_text(encoding="utf-8"))[0]["status"], "doing")
         self.assertEqual(self._registered(), url)
-        urllib.request.urlopen(f"{url}/api/state", timeout=10).close()   # 1 つ目は動いたまま
+        net.urlopen(f"{url}/api/state", timeout=10).close()   # 1 つ目は動いたまま
 
         first.kill()
         first.wait()

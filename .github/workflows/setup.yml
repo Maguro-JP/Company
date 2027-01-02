@@ -263,12 +263,44 @@ jobs:
           if (@(Select-String -Path $log -Pattern "起動 http://").Count -le $before) { Get-Content $log -Tail 30; throw "入れ直したあとに開けない" }
           "reinstall-while-running: ok"
           Stop-Process -Id $q.Id -Force
+      - name: GPU 版が落ち、プロキシの設定がある PC でも開く
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $dir = "$env:ProgramFiles\Company"
+          $eng = "C:\LLM\engines\llama-cu124"
+          New-Item -ItemType Directory -Force "$eng\llama_cpp" | Out-Null
+          Set-Content "$eng\llama_cpp\__init__.py" "import os; os._exit(77)"
+          Set-Content "$eng\installed.json" "{}"
+          $log = "$env:ProgramData\Company\logs\app.log"
+          $before = @(Select-String -Path $log -Pattern "起動 http://").Count
+          $env:http_proxy = "http://127.0.0.1:9"; $env:no_proxy = ""
+          $q = Start-Process -FilePath "$dir\python\pythonw.exe" -ArgumentList "-E","-s","app.py" -WorkingDirectory $dir -PassThru
+          Remove-Item Env:http_proxy, Env:no_proxy -ErrorAction SilentlyContinue
+          foreach ($i in 1..60) { Start-Sleep -Seconds 1; if ($q.HasExited -or @(Select-String -Path $log -Pattern "起動 http://").Count -gt $before) { break } }
+          if (@(Select-String -Path $log -Pattern "起動 http://").Count -le $before) { Get-Content $log -Tail 30; throw "開けない（exited=$($q.HasExited)）" }
+          $url = (Select-String -Path $log -Pattern "http://127\.0\.0\.1:\d+" | Select-Object -Last 1).Matches[0].Value
+          $gp = $null
+          foreach ($i in 1..40) { Start-Sleep -Seconds 1; $gp = Invoke-RestMethod "$url/api/gpu"; if ($gp.load_error) { break } }
+          "gpu: active=" + $gp.active + " " + $gp.load_error
+          if ($gp.active -or -not $gp.load_error) { throw "落ちる GPU 版を見分けられていない" }
+          $q.Refresh()
+          if ($q.HasExited) { throw "GPU 版と一緒に Company が落ちた" }
+          if ($q.MainWindowTitle -ne "Company") { throw "ウィンドウが無い（題=$($q.MainWindowTitle)）" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:GITHUB_WORKSPACE\window-2.png")
+          Stop-Process -Id $q.Id -Force
+          Remove-Item -Recurse -Force $eng
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-screenshot
           path: |
             window.png
+            window-2.png
             app.log
             app.err
           if-no-files-found: ignore
