@@ -244,6 +244,37 @@ class BrokenPartnerTest(unittest.TestCase):
                 self.assertFalse(rows[pid]["alive"])
         self.assertEqual(client.get("/api/org").status_code, 200)
 
+    def test_another_app_on_the_same_port_is_not_the_partner(self):
+        """NetVision と IDEAMAN は既定の口が同じ（8000）。動いている方だけを、つながっていると出す。
+
+        NetVision は、画面を同じ口から配ると、知らないパスに画面の HTML を 200 で返す。配らなければ 404 を返す。
+        IDEAMAN は、知らないパスに 404 を返す。"""
+        known = {"netvision": "/api/v1/dashboard/summary", "ideaman": "/api/stock"}
+        for running, screen in (("netvision", True), ("netvision", False), ("ideaman", False)):
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_):
+                    pass
+
+                def do_GET(self):
+                    here = self.path == known[running]
+                    body = b'{"count": 1}' if here else b"<!doctype html><title>NetVision</title>" if screen else b'{"detail": "Not Found"}'
+                    self.send_response(200 if here or screen else 404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with self.subTest(running=running, screen=screen):
+                    for p in (x for x in partners.builtin() if x["id"] in known):
+                        p = {**p, "mcp": None, "http": {**p["http"], "base_url": f"http://127.0.0.1:{srv.server_port}"}}
+                        out = partners.probe(p)
+                        self.assertEqual(out["alive"], p["id"] == running, out["detail"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
     def test_http_probe_of_a_non_http_port_is_a_reason(self):
         """画面の口が HTTP でない返事や読めない URL でも、probe は落ちずに理由を出す。"""
         for base in (self.raw(b"hello\r\n"), "ただの文", 5):
