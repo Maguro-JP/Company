@@ -22,6 +22,7 @@
   input, select, textarea, button { font: inherit; width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
   textarea { min-height: 84px; resize: vertical; }
   button { background: var(--accent); color: #fff; border: 0; font-weight: 600; margin-top: 10px; }
+  button:disabled { opacity: .5; }
   @media (prefers-color-scheme: dark) { button { color: #062e6f; } }
   .row { display: flex; gap: 8px; margin-top: 8px; } .row > * { flex: 1; }
   label.chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; } label.chk input { width: auto; }
@@ -64,10 +65,26 @@
 <script>
   const $ = id => document.getElementById(id);
   const say = t => { $('msg').textContent = t; };
-  const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const OFFLINE = 'PC につながりません。同じ Wi-Fi にいるか、PC の Company が開いているか見てください';
+  const BROKEN = 'PC の Company がうまく答えられませんでした。少し待ってから、もう一度試してください';
+  // 送って答えを読む。つながらない・15 秒待っても答えが無い・読めない答えのときも、投げずに理由を error で返す
+  async function call(url, body) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+    try {
+      const r = await fetch(url, {signal: stop.signal, ...(body && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})});
+      try { return {status: r.status, ok: r.ok, data: await r.json()}; }
+      catch (e) { return {error: stop.signal.aborted ? OFFLINE : BROKEN}; }
+    } catch (e) { return {error: OFFLINE}; } finally { clearTimeout(timer); }
+  }
+  // 答えが出るまでボタンを止める（続けて押しても 2 件送らない）。前の「依頼しました」も、ここで消える
+  async function press(button, doing, work) {
+    button.disabled = true; say(doing);
+    try { await work(); } finally { button.disabled = false; }
+  }
   async function load() {
-    let r; try { r = await fetch('/state'); } catch (e) { say('PC につながりません。同じ Wi-Fi にいるか、PC の Company が開いているか見てください'); return; }
-    const d = await r.json();
+    const {data: d, error} = await call('/state');
+    if (error) { say(error); return; }
+    if ([OFFLINE, BROKEN].includes($('msg').textContent)) say('');
     $('pairBox').hidden = d.paired; $('main').hidden = !d.paired;
     if (!d.paired) return;
     $('work').textContent = '社員の今: ' + d.work;
@@ -83,16 +100,18 @@
       el.append(a, b); list.append(el);
     }
   }
-  $('pairBtn').onclick = async () => {
-    const r = await post('/pair', {code: $('code').value, name: navigator.platform || 'スマホ'});
-    if (r.ok) { say('つながりました'); load(); } else { say((await r.json()).error); }
-  };
-  $('send').onclick = async () => {
+  $('pairBtn').onclick = () => press($('pairBtn'), 'つないでいます…', async () => {
+    const r = await call('/pair', {code: $('code').value, name: navigator.platform || 'スマホ'});
+    if (r.ok) { say('つながりました'); load(); } else { say(r.error || r.data.error || BROKEN); }
+  });
+  $('send').onclick = () => press($('send'), '送っています…', async () => {
     const title = $('title').value.trim(); if (!title) { say('やってほしいことを書いてください'); return; }
-    const r = await post('/tasks', {title, kind: $('kind').value, priority: +$('pri').value, night: $('night').checked});
+    const r = await call('/tasks', {title, kind: $('kind').value, priority: +$('pri').value, night: $('night').checked});
     if (r.ok) { $('title').value = ''; $('night').checked = false; say('依頼しました'); load(); }
-    else if (r.status === 401) { load(); } else { say((await r.json()).error || '依頼できませんでした'); }
-  };
+    else if (r.status === 401) { say('このスマホの登録が外れています。もう一度数字を入れてつないでください'); load(); }
+    // 答えだけが途切れて PC には入っていることもあるので、「届いていない」とは言い切らない
+    else { say(r.error ? r.error + '。書いた依頼は欄に残しています。下の一覧に無ければ、もう一度押してください' : r.data.error || '依頼できませんでした'); }
+  });
   const inApp = navigator.userAgent.includes('CompanyApp');
   $('other').hidden = !inApp;
   $('getApp').hidden = inApp || !/Android/.test(navigator.userAgent);
