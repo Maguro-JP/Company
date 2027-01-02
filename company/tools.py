@@ -177,7 +177,9 @@ def list_files(args: dict[str, Any]) -> str:
         pattern = f"{folder}/**/*"
     skip = {".git", "__pycache__", "node_modules", ".venv", "venv"}
     found = []
-    for path in sorted(ROOT.glob(pattern)):
+    # 点で始まる場所（.claude など、開発の道具）は後ろに並べる。名前順だと先頭と 500 件を埋め、小さいモデルは先頭だけを読む
+    base = len(Path(ROOT).parts)
+    for path in sorted(ROOT.glob(pattern), key=lambda p: (any(x.startswith(".") for x in p.parts[base:]), p)):
         if any(part in skip for part in path.parts):
             continue
         if path.is_file() and _inside(path, root):   # 中に置いたリンクの先が外なら、名前も返さない

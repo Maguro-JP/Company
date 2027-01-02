@@ -272,6 +272,15 @@ class ListFilesDirectoryTest(unittest.TestCase):
             self.assertEqual(toolkit.list_files({"pattern": "nothing"}), "（該当なし）")
             self.assertIn("docs/sub/a.md", toolkit.read_file({"path": "docs"}))   # 読もうとしたときも、中をその場で見せる
 
+    def test_work_files_come_before_dot_directories(self):
+        """B-057: 3B の実装担当が、先頭に並んだ .claude の下の道具を読み続け、製品に触らなかった。"""
+        tmp = Path(tempfile.mkdtemp())
+        for name in (".claude/skills/a.py", "product/app.py"):
+            (tmp / name).parent.mkdir(parents=True)
+            (tmp / name).write_text("x = 1", encoding="utf-8")
+        with mock.patch.object(toolkit, "ROOT", tmp):
+            self.assertEqual(toolkit.list_files({"pattern": "**/*.py"}), "product/app.py\n.claude/skills/a.py")
+
 
 class ListFilesBoundaryTest(unittest.TestCase):
     """list_files は、作業場の外にあるファイルの名前を返さない。

@@ -1743,7 +1743,11 @@
     if (!state.target && Object.keys(state.cadences).length) setTarget('cycle', Object.keys(state.cadences)[0]);
     refreshModels();
     try { const v = localStorage.getItem('view'); if (v && VIEWS.includes(v) && v !== 'work') show(v); } catch (_) {}
-    if (!state.settings.model) { showSettings('model'); toast('まず AI とモデルを選んでください'); }
+    if (!state.settings.model) {
+      showSettings('model'); toast('まず AI とモデルを選んでください');
+      // 自動で前に出した画面は、最後に見ていた画面として覚えない。覚えると、モデルを選んだあとの起動でも設定が開く
+      try { localStorage.setItem('view', 'work'); } catch (_) {}
+    }
   })();
 })();
 </script>
