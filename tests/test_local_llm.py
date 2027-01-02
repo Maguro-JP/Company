@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import tempfile
 import io
@@ -299,6 +300,21 @@ class RealInferenceTest(unittest.TestCase):
         self.assertIn("list_files", names, msg=f"events={self.events}")
         self.assertIn(result.stopped_reason, ("done", "max_turns"))
         self.assertGreater(result.usage["output"], 0)
+
+
+class CountTokensTest(unittest.TestCase):
+    def test_engine_failure_falls_back_without_writing_the_text(self):
+        """数えられなくても実行を続け、社員に渡した本文を記録に残さない。"""
+        class Engine:
+            def tokenize(self, data, add_bos=False):
+                raise RuntimeError(f"Failed to tokenize: text={data!r}")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(local_llm._count_tokens(Engine(), "ひみつの本文です"), 2)
+        self.assertIn("見積もります", err.getvalue())
+        self.assertNotIn("ひみつ", err.getvalue())
+        self.assertNotIn("\\xe3", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -408,8 +409,8 @@ def _count_tokens(engine, text: str) -> int:
     if tokenize is not None:
         try:
             return len(tokenize(text.encode("utf-8"), add_bos=False))
-        except Exception:  # noqa: BLE001  数は目安にだけ使う。数えられなければ、下の概算に落ちる
-            pass
+        except RuntimeError:   # llama.cpp が数えられないとき。例外の文には渡した本文が丸ごと入るので、記録に出さない
+            print(f"字句を数えられないので、長さ（{len(text)} 文字）から見積もります", file=sys.stderr)
     return max(1, len(text) // 4) if text else 0
 
 
