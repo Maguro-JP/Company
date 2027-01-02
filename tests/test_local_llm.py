@@ -138,6 +138,17 @@ class StreamingTest(unittest.TestCase):
         turn = p.complete("s", [p.user_message("hi")], [spec], 0.2)  # 道具を渡した回だけ道具の形を読む
         self.assertEqual(turn.tool_calls[0].name, "list_files")
 
+    def test_generation_stops_once_the_calls_to_run_are_there(self):
+        """同じ囲みを書き続ける返事は、止めないと出力の上限まで続く（3B の実走で、1 回の返事に 8 分）。"""
+        block = '```json\n{"name": "list_files", "arguments": {}}\n```\n\n'
+        p, _ = self._provider(block * 50)
+        got = []
+        p.on_delta = got.append
+        spec = ToolSpec(name="list_files", description="", parameters={"type": "object", "properties": {}})
+        turn = p.complete("s", [p.user_message("hi")], [spec], 0.2)
+        self.assertEqual([c.name for c in turn.tool_calls], ["list_files"])
+        self.assertLess(len("".join(got)), len(block) * 3)
+
     def test_loop_emits_delta_events_before_the_final_text(self):
         p, _ = self._provider("終わりました")
         events = []

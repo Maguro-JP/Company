@@ -593,6 +593,12 @@ def more_calls(raw: str, first: ToolCall, known: Collection[str]) -> list[ToolCa
     return calls[1:]
 
 
+def enough_calls(text: str) -> bool:
+    """書きかけの返事に、もう実行する分の呼び出しがそろったか。上限まで並んだか、同じ囲みが 2 回出たら、そろったとみなす。"""
+    blocks = [b for b in JSON_BLOCK_RE.findall(text) if _CALL_SHAPE.match(b)]
+    return len(blocks) >= MAX_CALLS or len(set(blocks)) < len(blocks)
+
+
 def broken_call(raw: str, known: Collection[str]) -> bool:
     """返事の頭が道具の呼び出しの JSON の形なのに、読めなかったか。答えに載っただけの JSON（読めて、呼び出しではない物）は数えない。"""
     if not _CALL_SHAPE.match(raw):
@@ -773,6 +779,9 @@ class BuiltinProvider:
                         finish = choice.get("finish_reason") or finish
                         if chunk.get("usage"):
                             usage_seen = chunk["usage"]
+                        if tools and "`" in delta and enough_calls("".join(parts)):
+                            finish = "stop"
+                            break   # 残りは実行しない。止めないと、同じ囲みを出力の上限まで書き続けて 8 分かかった（3B の実走）
                     text_out = "".join(parts)
                     if not usage_seen:
                         # llama.cpp のストリームは usage を返さない。字句器で数える（トークン上限の判定に使うため）
