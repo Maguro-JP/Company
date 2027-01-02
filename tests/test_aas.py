@@ -297,7 +297,7 @@ class AasProviderTest(unittest.TestCase):
         """黙ったままの相手は、まだ働いているかもしれない。理由を出して終え、同じ依頼を 2 回送らない。"""
         fake = FakeAas()
         try:
-            with mock.patch.object(aas.urllib.request, "urlopen", side_effect=self._quiet(aas.urllib.request.urlopen)):
+            with mock.patch.object(aas.net, "urlopen", side_effect=self._quiet(aas.net.urlopen)):
                 result = run_loop(aas.AasProvider(fake.url), "sys", "task", {}, lambda e: None, role="builder")
         finally:
             fake.close()
