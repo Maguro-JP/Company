@@ -177,7 +177,10 @@ def post_phone(body: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/watches")
 def get_watches() -> dict[str, Any]:
     from . import monitor  # noqa: PLC0415
-    return {"watches": monitor.listing()}
+    try:
+        return {"watches": monitor.listing(strict=True)}
+    except monitor.WatchesReadError as exc:   # 0 件に見せると、監視が消えたように見える
+        return {"watches": [], "unreadable": str(exc)}
 
 
 @app.post("/api/watches")

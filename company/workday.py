@@ -224,6 +224,9 @@ def _owner_chose_ai(settings: dict[str, Any]) -> bool:
         isinstance(o, dict) and (o.get("model") or o.get("provider")) for o in (settings.get("roles") or {}).values()))
 
 
+CLOSED = "休業中（オーナーが止めています）"
+
+
 class Workday:
     def __init__(self, clock: Callable[[], datetime] = datetime.now) -> None:
         self.clock = clock
@@ -300,7 +303,7 @@ class Workday:
 
     def tick(self) -> None:
         if not self.enabled:
-            self.day.state = "休業中（オーナーが止めています）"
+            self.day.state = CLOSED
             return
         now = self.clock()
         self._prepare_model(now)
@@ -427,7 +430,16 @@ class Workday:
         self._thread.start()
 
     def status(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "night_enabled": self.night_enabled, "state": self.day.state,
+        # 休業と出勤は押した時点で効く。次の見回り（1 分ごと、起動の直後は 10 分後）まで前の表示を返すと、
+        # 押しても何も変わらないように見え、社員を止めたことに気づけない
+        state = self.day.state
+        if not self.enabled:
+            state = CLOSED
+        elif state in (CLOSED, "出社前"):
+            state = "まもなく出社します" if START_HOUR <= self.clock().hour < END_HOUR else "出社前"
+        run = next((r for r in runner.REGISTRY.all() if r.status == "running"), None)
+        return {"enabled": self.enabled, "night_enabled": self.night_enabled, "state": state,
+                "run_id": run.id if run else None,
                 "log": self.log[-10:], "hours": f"{START_HOUR}:00〜{END_HOUR}:00",
                 "night": f"{END_HOUR}:00〜{START_HOUR}:00（{'・'.join(NIGHT_ROLES)}）"}
 

@@ -70,6 +70,28 @@ class NextJobTest(unittest.TestCase):
         self.assertIn("休業中", w.status()["state"])
         self.assertEqual(w.log, [])
 
+    def test_pressing_the_button_is_answered_before_the_next_round(self):
+        """休業と出勤は、次の見回り（起動の直後は 10 分後）を待たずに state に出る。押しても表示が変わらないと、
+        社員を止めたことに気づけない（B-047）。"""
+        w = workday.Workday(clock=lambda: at(14))
+        w.enabled = False
+        self.assertIn("休業中", w.status()["state"])
+        w.tick()
+        w.enabled = True
+        self.assertEqual(w.status()["state"], "まもなく出社します", "止めていた間の表示が、出勤に戻しても残っている")
+        self.assertEqual(workday.Workday(clock=lambda: at(5)).status()["state"], "出社前")
+
+    def test_status_names_the_running_run(self):
+        """社員が自分で始めた実行を、画面が見つけられる（B-047）。"""
+        w = workday.Workday(clock=lambda: at(10))
+        reg = workday.runner.Registry()
+        with mock.patch.object(workday.runner, "REGISTRY", reg):
+            self.assertIsNone(w.status()["run_id"])
+            run = reg.create("cycle", "review")
+            self.assertEqual(w.status()["run_id"], run.id)
+            run.status = "done"
+            self.assertIsNone(w.status()["run_id"])
+
 
 class CadenceTest(unittest.TestCase):
     """tick の開始時刻がずれても、15 分おきの外部同期と 5 分おきの監視が飛ばないこと。

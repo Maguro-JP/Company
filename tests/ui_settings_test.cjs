@@ -801,3 +801,76 @@ test("動き-13: 長い生成中の行が消える・短くなるときは、高
   assert.equal(off.inside, false, "動きを切っているときも、すぐ消す");
   assert.equal(f.pending(), 0);
 });
+
+// 実行を開く・つなぐ所だけを切り出して動かす
+function runs(list) {
+  const drawn = [], sources = [], shown = [], toasts = [], lost = [], work = { active: true };
+  const context = {
+    stream: {}, renderNav() {}, resetStage() {}, setRunning() {}, renderStage() {}, chara: {}, esc: String, loadHistory() {},
+    show: (v) => { shown.push(v); work.active = v === "work"; }, toast: (s) => toasts.push(s), offline: (on) => lost.push(on),
+    render: (ev) => drawn.push(ev.n), replay: (events) => events.forEach((ev) => drawn.push(ev.n)),
+    $: (id) => (id === "view-work" ? { classList: { contains: () => work.active } } : {}),
+    state: { es: null, current: null, runs: [], roles: [] },
+    api: async (path) => (path === "/api/state" ? { runs: Object.values(list), roles: [], settings: {}, company: {}, cadences: {} }
+      : path === "/api/workspace" ? { items: [], path: "" } : list[path.split("/").pop()]),
+    EventSource: class { constructor(url) { this.url = url; this.on = {}; this.readyState = 0; sources.push(this); } addEventListener(n, cb) { this.on[n] = cb; } close() { this.readyState = 2; } },
+  };
+  vm.runInNewContext(part("  let opened = 0;", "  $('runBtn').addEventListener") + part("  const reading = ", "  (async () => {")
+    + "\nObject.assign(globalThis, { openRun, refreshState, reading });", context);
+  return { ...context, drawn, sources, shown, toasts, lost, work };
+}
+
+test("B-047: 社員が自分で始めた仕事は、画面を切り替えずにつなぎ、読んでいる過去の実行は奪わない", async () => {
+  const list = { a: { id: "a", status: "running", events: [] } };
+  const s = runs(list);
+  s.work.active = false;                                   // 履歴を見ている
+  await s.refreshState(); await wait(1);
+  assert.equal(s.state.current, "a"); assert.equal(s.sources.length, 1);
+  assert.deepEqual(s.shown, [], "見ている画面を替えない");
+  s.state.es = null; s.state.current = null; s.work.active = true;
+  list.old = { id: "old", status: "done", events: [] };
+  await s.openRun("old");                                  // 人が過去の実行を開いて読んでいる
+  assert.deepEqual(s.shown, ["work"], "押して開いたときは、仕事の画面に切り替える");
+  await s.refreshState(); await wait(1);
+  assert.equal(s.state.current, "old");
+  s.work.active = false;                                   // 別の画面へ移ったら、読み終えている
+  await s.refreshState(); await wait(1);
+  assert.equal(s.state.current, "a");
+});
+
+test("B-047: 流れが切れてつなぎ直しても、出来事を 2 回描かず、終わり方に合わせて知らせる", async () => {
+  const s = runs({ a: { id: "a", status: "running", events: [{ n: 1 }] } });
+  await s.openRun("a");
+  const es = s.sources[0], send = (n) => es.onmessage({ data: JSON.stringify({ n }) });
+  es.onopen(); send(1); send(2);
+  es.readyState = 0; es.onerror();                         // 切れた。ブラウザが自分でつなぎ直す
+  assert.equal(s.state.es, es, "1 回切れただけで、つなぐのをやめない");
+  assert.equal(s.lost.at(-1), true);
+  es.onopen(); send(1); send(2); send(3);                  // 最初から流れ直す
+  assert.deepEqual(s.drawn, [1, 2, 3]);
+  assert.equal(s.lost.at(-1), false);
+  es.on.end({ data: JSON.stringify({ status: "error" }) });
+  assert.match(s.toasts.at(-1), /失敗/);
+  assert.equal(s.state.es, null);
+});
+
+test("B-047: Esc で実行が止まるのは、窓もメニューも開いていない仕事の画面だけ", () => {
+  let keydown, stops = 0;
+  const dlg = { open: false }, work = { active: true }, menus = [];
+  const context = {
+    document: { addEventListener: (name, cb) => { keydown = cb; } }, VIEWS: [], show() {}, showSettings() {}, state: { current: "a" },
+    menubar: { querySelectorAll: () => menus },
+    $: (id) => ({ dlg, stopBtn: { style: {}, click: () => stops++ }, "view-work": { classList: { contains: () => work.active } } }[id]),
+  };
+  vm.runInNewContext(part("  document.addEventListener('keydown'", "  // ---------- 設定 ----------"), context);
+  const esc = (extra = {}) => { keydown({ key: "Escape", ...extra }); return stops; };
+  dlg.open = true; assert.equal(esc(), 0); dlg.open = false;
+  assert.equal(esc({ isComposing: true }), 0);
+  menus.push({ classList: { remove: () => menus.pop() } }); assert.equal(esc(), 0); assert.equal(menus.length, 0, "メニューは閉じる");
+  work.active = false; assert.equal(esc(), 0); work.active = true;
+  assert.equal(esc(), 1);
+});
+
+test("画面の台本は、全体として読み込める（部分だけを動かす試験では、同じ名前の二重の宣言に気づけない）", () => {
+  for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new vm.Script(code));
+});

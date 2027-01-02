@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from company import monitor, tasks, workday  # noqa: E402
+from company import monitor, server, tasks, workday  # noqa: E402
 
 
 class MonitorTest(unittest.TestCase):
@@ -112,6 +112,9 @@ class MonitorTest(unittest.TestCase):
             self.assertIn("読めない", told[0]["detail"])
             self.assertEqual(monitor.check_all(lambda row: (True, "HTTP 200")), [])  # 同じ理由を 5 分おきに繰り返さない
             self.assertEqual(monitor.WATCHES_PATH.read_text(encoding="utf-8"), broken)
+            shown = server.get_watches()   # 0 件に見せず、読めない理由を画面に渡す（B-047）
+            self.assertEqual(shown["watches"], [])
+            self.assertIn("読めない", shown["unreadable"])
             monitor.WATCHES_PATH.unlink()
             self.assertEqual(monitor.check_all(), [])  # 読めるようになったら、次に読めないときはまた知らせる
 

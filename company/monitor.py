@@ -64,8 +64,8 @@ def _save(rows: list[dict[str, Any]], path: Path | None = None) -> None:
     tmp.replace(path)
 
 
-def listing(path: Path | None = None) -> list[dict[str, Any]]:
-    return _load(path)
+def listing(path: Path | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    return _load(path, strict=strict)
 
 
 def _clean_url(url: str) -> str:

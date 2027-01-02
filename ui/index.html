@@ -202,6 +202,7 @@
   .small { font-size: 12px; color: var(--muted); }
   .note { font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
   .note.err { color: var(--err); border-color: var(--err); }
+  .note:empty { display: none; }
   .note.ok { color: var(--ok); border-color: var(--ok); border-style: solid; }
   .ok { color: var(--ok); } .err { color: var(--err); }
   .pill { font-size: 11px; color: var(--muted); padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; }
@@ -447,6 +448,7 @@
           <button class="btn primary" type="submit">見張る</button>
           <button class="btn" type="button" id="watchCheck">↻ 今すぐ見る</button>
         </form>
+        <div id="watchError" class="note err"></div>
         <div id="watchList"></div>
       </details>
       <details id="facilityBox" style="margin-bottom:8px">
@@ -594,6 +596,7 @@
 
 <div class="statusbar">
   <span><span class="dot" id="statusDot"></span><span id="statusText">待機中</span></span>
+  <span id="offline" class="err" role="status"></span>
   <span id="statusModel"></span>
   <span class="spacer"></span>
   <span id="statusWorkspace" title="作業場"></span>
@@ -610,8 +613,23 @@
   const state = { cadences: {}, roles: [], runs: [], settings: {}, target: null, current: null, es: null, workspace: '', version: '' };
 
   // ---------- API ----------
+  // サーバーにつながらないときは、下の帯に出し続け、つながったら消す。押しても答えが返らない画面を、黙ったままにしない
+  const OFFLINE = 'つながりません。しばらく待っても戻らなければ、Company を開き直してください';
+  let lost = 0;   // つながらない間だけ動く、つなぎ直しの見張り
+  const offline = (on) => {
+    $('offline').textContent = on ? OFFLINE : '';
+    if (on && !lost) lost = setInterval(() => ask('/api/workday').catch(() => {}), 3000);   // 失敗は、上の帯に出たまま
+    if (!on && lost) { clearInterval(lost); lost = 0; }
+  };
+  const ask = async (path, opts) => {
+    let r;
+    try { r = await fetch(path, opts); } catch (_) { offline(true); throw new Error(OFFLINE); }
+    offline(false);
+    return r;
+  };
   const api = async (path, opts) => {
-    const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+    let r;
+    try { r = await ask(path, { headers: { 'Content-Type': 'application/json' }, ...opts }); } catch (e) { toast(e.message); throw e; }   // 押した人に、その場で答える
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     return r.json();
   };
@@ -629,7 +647,8 @@
     $('dlgTitle').textContent = title; $('dlgBody').textContent = body;
     $('dlgCancel').style.display = confirm ? '' : 'none'; $('dlgOk').textContent = confirm ? 'はい' : '閉じる';
     const d = $('dlg'); d.showModal();
-    const done = (v) => { d.close(); $('dlgOk').onclick = $('dlgCancel').onclick = null; resolve(v); };
+    const done = (v) => { d.oncancel = null; d.close(); $('dlgOk').onclick = $('dlgCancel').onclick = null; resolve(v); };
+    d.oncancel = () => done(false);   // Esc で閉じたとき。答えを返さないと、待っている処理が終わらない
     $('dlgOk').onclick = () => done(true); $('dlgCancel').onclick = () => done(false);
   });
 
@@ -692,7 +711,13 @@
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '5') { e.preventDefault(); show(VIEWS[Number(e.key) - 1]); }
     if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); showSettings('model'); }
-    if (e.key === 'Escape' && state.current && $('stopBtn').style.display !== 'none') $('stopBtn').click();
+    // Esc で止めるのは、仕事の画面を見ているときだけ。小さい窓やメニューを閉じる Esc と、日本語の変換を取り消す Esc では止めない
+    if (e.key === 'Escape') {
+      const menus = [...menubar.querySelectorAll('.menu.open')];
+      if (menus.length) { menus.forEach((m) => m.classList.remove('open')); return; }
+      if (e.isComposing || $('dlg').open || !$('view-work').classList.contains('active')) return;
+      if (state.current && $('stopBtn').style.display !== 'none') $('stopBtn').click();
+    }
   });
 
   // ---------- 設定 ----------
@@ -1197,22 +1222,34 @@
   };
   // 同じ実行を続けて開くことがある（実行ボタンと、状態の読み直し）。後から開いた方だけを描き、古い方は捨てる。
   let opened = 0;
-  const openRun = async (id) => {
+  // picked: 人が選んで開いた。社員が自分で始めた仕事を出すときは、今見ている画面を替えない
+  const openRun = async (id, picked = true) => {
     const turn = ++opened;
+    state.picked = picked;
     if (state.es) { state.es.close(); state.es = null; }
-    state.current = id; stream.innerHTML = ''; renderNav(); resetStage(); show('work');
+    state.current = id; stream.innerHTML = ''; renderNav(); resetStage(); if (picked) show('work');
     const run = await api(`/api/runs/${id}`);
     if (turn !== opened) return;
+    state.picked = picked && run.status !== 'running';   // 動いている実行は、終わったら次の仕事に移ってよい
     replay(run.events);
     setRunning(run.status === 'running');
     if (run.status === 'running') subscribe(id, run.events.length);
   };
+  const FINISHED = { done: '実行が終わりました', error: '実行は失敗で終わりました。理由は流れの欄にあります', stopped: '実行を止めました' };
   const subscribe = (id, from) => {
     const es = new EventSource(`/api/runs/${id}/events`);
-    let seen = 0;
-    es.onmessage = (e) => { seen++; if (seen > from) render(JSON.parse(e.data)); };
-    es.addEventListener('end', () => { es.close(); state.es = null; setRunning(false); refreshState(); toast('実行が終わりました'); });
-    es.onerror = () => { es.close(); state.es = null; setRunning(false); };
+    let seen = 0, drawn = from;   // drawn: 描いた数。切れてつなぎ直すと、出来事は最初から流れ直すので、描いた分は飛ばす
+    es.onopen = () => { seen = 0; offline(false); };
+    es.onmessage = (e) => { seen++; if (seen > drawn) { drawn = seen; render(JSON.parse(e.data)); } };
+    es.addEventListener('end', (e) => {
+      es.close(); state.es = null; setRunning(false); refreshState();
+      toast(FINISHED[JSON.parse(e.data).status] || '実行は途中で終わりました。理由は流れの欄にあります');
+    });
+    es.onerror = () => {
+      if (state.es !== es) return;
+      if (es.readyState !== 2) { offline(true); return; }   // つなぎ直している間（ブラウザが自分でやり直す）
+      es.close(); state.es = null; setRunning(false); refreshState().catch(() => {});   // もう無い実行（アプリを開き直した）
+    };
     state.es = es;
   };
   $('runBtn').addEventListener('click', async () => {
@@ -1362,9 +1399,10 @@
       toast('案を指示の欄に入れました。「実行」で役職が動きます');
     }
   });
+  let noticed = null;   // 始まったことを知らせた実行
   async function workday(post) {
     try {
-      const r = await fetch('/api/workday', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {});
+      const r = await ask('/api/workday', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {});
       const w = await r.json();
       $('workState').textContent = w.state;
       $('nightState').textContent = w.night_enabled ? 'あり' : 'なし';
@@ -1372,15 +1410,22 @@
       $('nightBtn').title = `夜勤 ${w.night}。押すと夜勤を${w.night_enabled ? 'なし' : 'あり'}にします`;
       $('workBtn').title = `勤務 ${w.hours}。押すと${w.enabled ? '休業' : '出勤'}にします。\n` + (w.log || []).join('\n');
       $('workBtn').dataset.enabled = w.enabled ? '1' : '';
-    } catch (e) { /* 画面だけの表示なので、取れなければ前の表示のまま */ }
+      if (post && 'enabled' in post) toast(w.enabled ? '出勤にしました。もう一度押すと休業にします' : '休業にしました。もう一度押すと出勤にします');
+      if (post && 'night_enabled' in post) toast(w.night_enabled ? '夜勤をありにしました' : '夜勤をなしにしました');
+      // 社員が自分で始めた仕事を、舞台と流れに出す。読んでいる過去の実行は、そのままにして知らせるだけ
+      if (w.run_id && w.run_id !== state.current && !state.es && state.roles.length) {
+        if (!reading()) await refreshState();
+        else if (noticed !== w.run_id) { noticed = w.run_id; await refreshState(); toast('社員が仕事を始めました。左の一覧から見られます'); }
+      }
+    } catch (e) { if (post) toast(e.message); /* 定期の読み直しは、取れなければ前の表示のまま（つながらないことは下の帯に出る） */ }
   }
   $('nightBtn').addEventListener('click', () => workday({night_enabled: !$('nightBtn').dataset.enabled}));
   $('workBtn').addEventListener('click', () => workday({enabled: !$('workBtn').dataset.enabled}));
-  workday(); setInterval(workday, 30000);
+  workday(); setInterval(workday, 10000);
   const PRI = {1: '急ぎ', 2: 'ふつう', 3: 'あとで'};
   async function loadTasks() {
     let d;
-    try { d = await (await fetch('/api/tasks')).json(); } catch (e) { return; }
+    try { d = await (await ask('/api/tasks')).json(); } catch (e) { return; }
     const sel = $('taskRole');
     if (sel.options.length <= 1) for (const r of d.roles) sel.add(new Option(r.title || r.role, r.role));
     const ks = $('taskKind');
@@ -1406,14 +1451,14 @@
     }
   }
   async function taskPost(id, body) {
-    await fetch('/api/tasks/' + id, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    await ask('/api/tasks/' + id, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     loadTasks();
   }
   $('taskForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     const title = $('taskTitle').value.trim(); if (!title) return;
     try {
-      const response = await fetch('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      const response = await ask('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({title, role: $('taskRole').value, kind: $('taskKind').value, night: $('taskNight').checked, priority: +$('taskPri').value})});
       const result = await response.json();
       if (!response.ok || result.error) { toast(result.error || 'タスクを追加できませんでした'); return; }
@@ -1433,7 +1478,7 @@
     $('linkTarget').placeholder = h[0]; $('linkHint').textContent = h[1];
   }
   async function loadLinks() {
-    let d; try { d = await (await fetch('/api/task-links')).json(); } catch (e) { return; }
+    let d; try { d = await (await ask('/api/task-links')).json(); } catch (e) { return; }
     const k = $('linkKind');
     if (!k.options.length) { for (const [v, label] of Object.entries(d.kinds)) k.add(new Option(label, v)); linkKindChanged(); }
     $('linksSummary').textContent = d.links.length ? `（${d.links.length} 件つないでいます）` : '';
@@ -1449,7 +1494,7 @@
     }
   }
   async function linkPost(body) {
-    const r = await (await fetch('/api/task-links', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json();
+    const r = await (await ask('/api/task-links', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json();
     if (r.error) toast(r.error);
     loadLinks(); loadTasks();
     return r;
@@ -1467,7 +1512,7 @@
   });
   async function phone(post) {
     let d;
-    try { d = await (await fetch('/api/phone', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json(); } catch (e) { return; }
+    try { d = await (await ask('/api/phone', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json(); } catch (e) { return; }
     if (d.error) { toast(d.error); return; }
     $('phoneOn').textContent = d.on ? '数字を出し直す' : '📱 スマホをつなぐ';
     $('phoneOff').hidden = !d.on; $('phoneForget').hidden = !d.devices.length;
@@ -1485,9 +1530,11 @@
   async function loadWatches(post) {
     let d;
     try {
-      d = await (await fetch('/api/watches', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
+      d = await (await ask('/api/watches', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
     } catch (e) { return; }
     if (d.error) { toast(d.error); return loadWatches(); }
+    $('watchError').textContent = d.unreadable || '';
+    if (d.unreadable) { $('watchSummary').textContent = '（一覧を読めません）'; $('watchBox').open = true; return; }
     const rows = d.watches || [];
     const down = rows.filter(w => w.status === 'down').length;
     $('watchSummary').textContent = rows.length ? `（${rows.length} 件${down ? '・落ちている ' + down : ''}）` : '';
@@ -1516,7 +1563,7 @@
   async function loadFacility(post) {
     let d;
     try {
-      d = await (await fetch('/api/facility', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
+      d = await (await ask('/api/facility', post ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(post)} : {})).json();
     } catch (e) { if (post) toast('清掃と警備を動かせませんでした: ' + e.message); return; }
     const j = d.janitor, g = d.guard;
     let jt = '清掃員: まだ掃除していません';
@@ -1657,6 +1704,8 @@
   api('/api/update').then((r) => showUpdate(r, false)).catch(() => {});
 
   // ---------- 起動 ----------
+  // 人が選んで開いた過去の実行を、仕事の画面で読んでいる。その間に始まった仕事には、切り替えない
+  const reading = () => state.picked && !state.es && $('view-work').classList.contains('active');
   const refreshState = async () => {
     const s = await api('/api/state');
     Object.assign(state, { cadences: s.cadences, roles: s.roles, runs: s.runs, settings: s.settings, workspace: s.workspace || '', version: s.version || '' });
@@ -1668,7 +1717,7 @@
     $('companyInfo').innerHTML = `<div><b>${esc(s.company.name || '')}</b></div><div>${esc(s.company.mission || '')}</div><div style="margin-top:6px">顧客: ${esc(s.company.customer || '')}</div><div>収益モデル: ${esc(s.company.business_model || '')}</div><div>ステージ: ${esc(s.company.stage || '')}</div>`;
     try { const w = await api('/api/workspace'); $('appInfo').innerHTML = `<div>版 ${esc(s.version || '')}</div><div style="margin:4px 0 8px">作業場: ${esc(w.path)} <button class="btn sm" id="openWs">開く</button></div><table class="list">${w.items.map((i) => `<tr><td style="white-space:nowrap">${esc(i.name)}</td><td class="muted">${i.count !== null ? `${i.count} 件` : ''}</td><td class="muted">${esc(i.what)}</td></tr>`).join('')}</table>`; $('openWs').addEventListener('click', () => act('open-workspace')); } catch (_) { $('appInfo').innerHTML = `<div>版 ${esc(s.version || '')}</div><div>作業場: ${esc(s.workspace || '')}</div>`; }
     renderNav();
-    if (s.runs.some((r) => r.status === 'running') && !state.es) { const r = s.runs.find((x) => x.status === 'running'); if (r && state.current !== r.id) openRun(r.id); }
+    if (s.runs.some((r) => r.status === 'running') && !state.es) { const r = s.runs.find((x) => x.status === 'running'); if (r && state.current !== r.id && !reading()) openRun(r.id, false); }
   };
   (async () => {
     state.providers = (await api('/api/providers')).providers;

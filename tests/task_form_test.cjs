@@ -19,7 +19,7 @@ function setup(fetch) {
   const notices = [];
   let refresh = 0;
   vm.runInNewContext(handler[0], {
-    $: (key) => fields[key], fetch,
+    $: (key) => fields[key], ask: fetch,
     toast: (msg) => notices.push(msg), loadTasks: () => { refresh++; },
   });
   return { input, night, notices, refreshes: () => refresh, submit: () => submitted({ preventDefault() {} }) };
