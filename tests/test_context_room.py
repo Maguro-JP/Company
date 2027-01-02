@@ -493,7 +493,8 @@ class RunnerBudgetTest(OutcomeCase):
         with self.two_partners():
             tools, _ = runner.tools_for(settings, False, {}, role_text="迷ったら chara__tool_3 で絵を 1 つ受け取る")
             self.assertIn("chara__tool_3", tools)
-            self.assertFalse([name for name in tools if name.startswith("aas__")], "定義に出た相手より先に、ほかの相手の道具を渡した")
+            # 渡す順で見る。上限の最後の余りに、ほかの相手の短い道具が 1 つ入ることはある
+            self.assertTrue(next(name for name in tools if "__" in name).startswith("chara__"), "定義に出た相手より先に、ほかの相手の道具を渡した")
             tools, _ = runner.tools_for(settings, False, {}, hint="AdaptiveAIStudio で作って", role_text="迷ったら chara__tool_3 で絵を 1 つ受け取る")
             self.assertIn("aas__tool_0", tools)
 

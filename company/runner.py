@@ -404,7 +404,7 @@ def context_for(settings: dict[str, Any]) -> int:
 JA_CHARS_PER_TOKEN = 1.5
 TOOL_CHARS_PER_TOKEN = 2.0
 WORKSTYLE_SHARE = 0.12   # 働き方
-TOOLS_SHARE = 0.15       # 道具の一覧（会社の道具と、つないだツールの道具）
+TOOLS_SHARE = 0.145      # 道具の一覧（会社の道具と、つないだツールの道具）
 DECISIONS_SHARE = 0.08   # 直近の意思決定記録
 SMALL_CONTEXT = 4096     # ここまでの文脈では、会社の現状を要点だけにする
 

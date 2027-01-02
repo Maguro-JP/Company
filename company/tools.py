@@ -276,7 +276,7 @@ READ_ONLY: dict[str, tuple[ToolSpec, ToolFn]] = {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "リポジトリルートからの相対パス"},
-                    "start_line": {"type": "integer"},
+                    "start_line": {"type": "integer", "description": "続きを読むときの、読み始める行"},
                 },
                 "required": ["path"],
             },
@@ -334,12 +334,12 @@ WRITE: dict[str, tuple[ToolSpec, ToolFn]] = {
     "edit_file": (
         ToolSpec(
             name="edit_file",
-            description="今あるファイルの 1 か所（old）を new に置き換える。",
+            description="今あるファイルの 1 か所だけを置き換える。",
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string"},
-                    "old": {"type": "string"},
+                    "path": {"type": "string", "description": "リポジトリルートからの相対パス"},
+                    "old": {"type": "string", "description": "今ある文字列（1 か所に決まる長さ）"},
                     "new": {"type": "string"},
                 },
                 "required": ["path", "old", "new"],
