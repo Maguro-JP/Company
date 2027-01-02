@@ -704,6 +704,6 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 - 再現の手順: 修正版を出したあとに書き足す（public のリポジトリなので、出す前は手順を書かない）
 - 直したコミット: 1ea2496
 - 修正版: v0.2.9
-- 直した日: 2027-01-02 15:03
+- 直した日: 2027-01-02 15:02
 - 担当: 親のセッション（2027-01-02 05:34）
-- 根拠: 修正のブランチ claude/FIX-b-053-20270102 で、tests/test_tools.py の ListFilesBoundaryTest 4 本が通り、直す前のコードでは 3 本が落ちる
+- 根拠: tests/test_tools.py の ListFilesBoundaryTest 4 本が直したコードで通り、直す前のコードでは 3 本が落ちる。最初に見た手順も、外の名前を返さずに断る

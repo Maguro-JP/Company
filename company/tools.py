@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Callable
 
 from . import paths
@@ -79,14 +79,29 @@ def write_file(args: dict[str, Any]) -> str:
     return f"書き込みました: {args['path']} ({len(content)} 文字)"
 
 
+def _inside(path: Path, root: Path) -> bool:
+    """リンクをたどった先が、作業場の中にあるか。"""
+    try:
+        path.resolve().relative_to(root)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def list_files(args: dict[str, Any]) -> str:
     pattern = args.get("pattern") or "**/*"
+    # read_file と write_file は _resolve で外を断る。ここだけ断らないと、上へ出る形（..）や絶対の形で、作業場の外にある
+    # ファイルの名前が、道具の結果としてモデルの相手（クラウドの LLM）と報告に出る。0 件に見せず、断った理由を返す
+    shape = PurePath(pattern)
+    if shape.anchor or ".." in shape.parts:
+        raise PermissionError(f"リポジトリの外は見られません: {pattern}（パターンは、リポジトリの中の相対の形で書いてください）")
+    root = Path(ROOT).resolve()
     skip = {".git", "__pycache__", "node_modules", ".venv", "venv"}
     found = []
     for path in sorted(ROOT.glob(pattern)):
         if any(part in skip for part in path.parts):
             continue
-        if path.is_file():
+        if path.is_file() and _inside(path, root):   # 中に置いたリンクの先が外なら、名前も返さない
             found.append(path.relative_to(ROOT).as_posix())
         if len(found) >= 500:
             found.append("...（500件で打ち切り）")
