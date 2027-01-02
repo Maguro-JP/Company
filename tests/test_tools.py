@@ -162,3 +162,63 @@ class WriteFileGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ListFilesBoundaryTest(unittest.TestCase):
+    """list_files は、作業場の外にあるファイルの名前を返さない。
+
+    read_file と write_file は外のパスを断る。list_files だけが断らないと、読むだけの役職でも、オーナーの PC の
+    ほかの場所にあるファイルの名前が、道具の結果としてモデルの相手（クラウドの LLM）と報告に出る。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.ws = self.tmp / "ws"
+        (self.ws / "sub").mkdir(parents=True)
+        (self.ws / "sub" / "a.txt").write_text("中", encoding="utf-8")
+        (self.ws / "notes..txt").write_text("中", encoding="utf-8")       # 名前に点が 2 つ続くだけのファイル
+        (self.tmp / "outside.txt").write_text("外", encoding="utf-8")
+        (self.tmp / "private").mkdir()
+        (self.tmp / "private" / "secret.txt").write_text("外", encoding="utf-8")
+        self._root = toolkit.ROOT
+        toolkit.ROOT = self.ws
+        self.addCleanup(setattr, toolkit, "ROOT", self._root)
+
+    def _listed(self, pattern: str) -> str:
+        """モデルに返る文。断ったとき（PermissionError）は、ループが理由の文をそのまま返す。"""
+        try:
+            return toolkit.list_files({"pattern": pattern})
+        except PermissionError as exc:
+            return f"断った: {exc}"
+
+    def test_patterns_that_climb_out_do_not_list_outside_names(self):
+        for pattern in ("../*", "../**/*", "sub/../../*", "../private/*"):
+            out = self._listed(pattern)
+            self.assertNotIn("outside.txt", out, msg=pattern)
+            self.assertNotIn("secret.txt", out, msg=pattern)
+            self.assertIn("リポジトリの外", out, msg=pattern)      # 0 件に見せず、断った理由を返す
+        # 名指しの形には、外にその名前があるか無いかも答えない（断る文は、頼まれたパターンを写すだけ）
+        self.assertEqual(self._listed("../outside.txt").replace("outside", "X"), self._listed("../missing.txt").replace("missing", "X"))
+
+    def test_absolute_patterns_are_refused_with_a_reason(self):
+        for pattern in (str(self.tmp / "*"), str(self.tmp / "private" / "*")):
+            out = self._listed(pattern)
+            self.assertNotIn("secret.txt", out, msg=pattern)
+            self.assertNotIn("outside.txt", out, msg=pattern)
+            self.assertIn("リポジトリの外", out, msg=pattern)      # 例外の英語の文ではなく、理由を返す
+        named = self._listed(str(self.tmp / "outside.txt"))
+        self.assertEqual(named.replace("outside", "X"), self._listed(str(self.tmp / "missing.txt")).replace("missing", "X"))
+        self.assertIn("リポジトリの外", named)
+
+    def test_links_that_point_outside_are_not_listed(self):
+        try:
+            (self.ws / "link").symlink_to(self.tmp / "private", target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:              # Windows で、リンクを作る権限が無い
+            self.skipTest(f"リンクを作れない: {exc}")
+        for pattern in ("link/*", "**/*", "*/*"):
+            self.assertNotIn("secret.txt", self._listed(pattern), msg=pattern)
+
+    def test_inside_patterns_still_list(self):
+        self.assertEqual(self._listed("sub/*"), "sub/a.txt")
+        self.assertEqual(self._listed("**/*.txt").splitlines(), ["notes..txt", "sub/a.txt"])
+        self.assertIn("sub/a.txt", toolkit.list_files({}))          # パターンを省いたら全部
