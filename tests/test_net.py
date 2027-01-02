@@ -45,5 +45,32 @@ class CheckUrlTest(unittest.TestCase):
         self.assertEqual(direct, [])
 
 
+class LoopbackTest(unittest.TestCase):
+    def test_this_pc_is_reached_without_the_proxy(self):
+        """PC にプロキシの設定があっても、127.0.0.1 の口には直につなぐ。外あてはプロキシに任せる。"""
+        import http.server
+        import threading
+        from unittest import mock
+
+        class Hello(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *_):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Hello) as srv, \
+             mock.patch.dict("os.environ", {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with net.urlopen(f"http://127.0.0.1:{srv.server_port}/", timeout=5) as res:
+                    self.assertEqual(res.read(), b"ok")
+                with self.assertRaises(OSError):
+                    net.urlopen("http://example.invalid/", timeout=5)
+            finally:
+                srv.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

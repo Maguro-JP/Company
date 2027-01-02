@@ -56,6 +56,7 @@ def keep(name: str) -> None:
 def stop(reason: str) -> None:
     keep("fail")
     (OUT / "logcat.txt").write_text(adb("logcat", "-d", "-t", "400"), encoding="utf-8")
+    (OUT / "crash.txt").write_text(adb("logcat", "-b", "crash", "-d"), encoding="utf-8")   # アプリが落ちたのか、隠れたのかを見分ける
     print(f"NG: {reason}")
     raise SystemExit(1)
 
@@ -107,7 +108,9 @@ def main() -> None:
         out = adb("install", "-r", str(ROOT / "dist" / "Company.apk"), timeout=180)
         if "Success" not in out:
             stop(f"入らない: {out.strip()[-300:]}")
-        adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+        # 起動の直後は、ホームの画面があとから前に出て、開いたアプリを隠すことがある。ホームが出てから開く
+        wait_for("端末のホーム", lambda n: "launcher" in n.get("package", ""))
+        print(adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity").strip())
 
         # 1. アプリが PC を自分で見つければ、そのまま PC のページが開く。見つからなければ番地の欄が出るので、打ってつなぐ
         #    （Actions のエミュレーターでは呼びかけが届き、自分で見つけた。届かない所でも通るよう、両方を受ける）

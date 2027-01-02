@@ -32,7 +32,8 @@ class GpuEngineTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         good = wheel({"llama_cpp/__init__.py": "FAKE_GPU = True\n", "nvidia/cublas/bin/readme.txt": "dll\n"})
         bad = wheel({"llama_cpp/__init__.py": "raise OSError('cudart64_12.dll が無い')\n"})
-        blobs = {"/good.whl": good, "/bad.whl": bad}
+        crash = wheel({"llama_cpp/__init__.py": "import os\nos._exit(77)\n"})   # DLL の中で落ちるのと同じく、例外にならずに処理が消える
+        blobs = {"/good.whl": good, "/bad.whl": bad, "/crash.whl": crash}
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -47,6 +48,7 @@ class GpuEngineTest(unittest.TestCase):
         base = f"http://127.0.0.1:{self.srv.server_port}"
         self.good = [{"name": "good", "bytes": len(good), "sha256": "", "url": base + "/good.whl"}]
         self.bad = [{"name": "bad", "bytes": len(bad), "sha256": "", "url": base + "/bad.whl"}]
+        self.crash = [{"name": "crash", "bytes": len(crash), "sha256": "", "url": base + "/crash.whl"}]
 
     def tearDown(self):
         self.srv.shutdown()
@@ -58,6 +60,14 @@ class GpuEngineTest(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60,
                              env={**os.environ, "COMPANY_GPU_DIR": str(root)})
         return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_a_crash_inside_the_engine_does_not_take_company_down(self):
+        """GPU 版が読み込みの途中で処理ごと落ちても、Company は残り、CPU 版に戻って理由を言う。"""
+        gpu.install(self.tmp / "crash", self.crash)
+        got = self._activate_in_child(self.tmp / "crash")
+        self.assertFalse(got["ok"])
+        self.assertIn("CPU 版で動かします", got["err"])
+        self.assertIn("0x4d", got["err"])
 
     def test_install_extracts_and_marks_and_child_uses_gpu_build(self):
         root = self.tmp / "gpu"

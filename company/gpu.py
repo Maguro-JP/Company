@@ -16,6 +16,7 @@ import importlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from . import net, paths
+from .proc import hidden
 
 PARTS: list[dict[str, Any]] = [
     {"name": "llama_cpp_python-0.3.4-cu124", "bytes": 443367954, "sha256": "",
@@ -37,6 +39,23 @@ PARTS: list[dict[str, Any]] = [
 ]
 MARKER = "installed.json"
 _LOCK = threading.Lock()
+_ACTIVATE_LOCK = threading.Lock()   # 起動のあとの裏の読み込みと、役職の実行が、同時に読み込まないように
+PROBE_TIMEOUT = 180   # 推測の値。440 MB の DLL を、ウイルス対策が見ながら読む時間
+# 別の処理で GPU 版を読み込んでみる。DLL の中で落ちると Python の例外にならず、Company ごと消えるため
+PROBE = """
+import os, sys
+root, dirs = sys.argv[1], sys.argv[2:]
+sys.path.insert(0, root)
+for d in dirs:
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(d)
+    os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+import llama_cpp
+for name in ("llama_backend_init", "llama_supports_gpu_offload"):
+    fn = getattr(llama_cpp, name, None)
+    if fn:
+        fn()
+"""
 _STATE: dict[str, Any] = {"running": False, "done": 0, "total": 0, "error": "", "active": False, "load_error": ""}
 
 
@@ -71,13 +90,37 @@ def _dll_dirs(root: Path) -> list[Path]:
     return dirs + ([lib] if lib.is_dir() else [])
 
 
+def _probe(root: Path) -> str:
+    """GPU 版を別の処理で読み込んでみる。読めれば空、読めなければ理由。"""
+    try:
+        done = subprocess.run([sys.executable, "-c", PROBE, str(root), *map(str, _dll_dirs(root))], capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=PROBE_TIMEOUT, check=False, **hidden())
+    except subprocess.TimeoutExpired:
+        return f"{PROBE_TIMEOUT} 秒たっても読み込みが終わりません"
+    except OSError as exc:
+        return str(exc)
+    if done.returncode == 0:
+        return ""
+    lines = done.stderr.strip().splitlines()
+    return lines[-1] if lines else f"読み込みの途中で落ちました（終了コード {done.returncode & 0xFFFFFFFF:#x}）"
+
+
 def activate(root: Path | None = None) -> bool:
+    """GPU 版を使えるようにする（中身は _activate）。同時に呼ばれたら、先の 1 つが終わるまで待つ。"""
+    with _ACTIVATE_LOCK:
+        return _activate(root or gpu_dir())
+
+
+def _activate(root: Path) -> bool:
     """GPU 版が入っていれば、llama_cpp を読み込む前にそちらを先に見せる。読み込めなければ CPU 版に戻す。
-    llama_cpp を 1 回読み込んだあとでは替えられないので、起動のいちばん最初に呼ぶ。"""
-    root = root or gpu_dir()
+    llama_cpp を 1 回読み込んだあとでは替えられないので、llama_cpp を読み込む前に呼ぶ。"""
     if _STATE["active"]:
         return True
-    if not installed(root) or "llama_cpp" in sys.modules:
+    if not installed(root) or "llama_cpp" in sys.modules or _STATE["load_error"]:   # 読めなかった物は、次の起動まで試さない
+        return False
+    if reason := _probe(root):
+        with _LOCK:
+            _STATE["load_error"] = f"GPU 版を読み込めなかったので CPU 版で動かします: {reason[:200]}"
         return False
     sys.path.insert(0, str(root))
     handles = []
