@@ -26,6 +26,11 @@
   html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
   body { display: grid; grid-template-rows: 34px 48px 1fr 26px; }
   button { font: inherit; }
+  /* 色の切り替え（マウスを載せた、選んだ）と、画面・メニュー・小さい窓の出方は、短い時間で移す。動きを切ると、すぐ切り替わる */
+  button, summary, .pill, table.list td { transition: background-color .12s ease, color .12s ease, border-color .12s ease; }
+  @keyframes fadein { from { opacity: 0; } }
+  @keyframes dropin { from { opacity: 0; transform: translateY(-4px); } }
+  @keyframes risein { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 
   /* ---------- メニューの帯（自作のアプリと同じ。上の帯にメニュー、下に状態） ---------- */
   .menubar { display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12.5px; user-select: none; }
@@ -35,7 +40,7 @@
   .menu > button { background: none; border: 0; color: var(--text); padding: 6px 10px; border-radius: 6px; cursor: pointer; }
   .menu > button:hover, .menu.open > button { background: var(--panel-2); }
   .menu .list { display: none; position: absolute; top: 100%; left: 0; min-width: 240px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
-  .menu.open .list { display: block; }
+  .menu.open .list { display: block; animation: dropin .12s ease-out; }
   .menu .list button { display: flex; width: 100%; justify-content: space-between; gap: 18px; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 6px; cursor: pointer; }
   .menu .list button:hover { background: var(--panel-3); }
   .menu .list button:disabled { color: var(--muted); cursor: default; }
@@ -54,7 +59,7 @@
   .tabs button .cnt { font-size: 11px; color: var(--muted); background: var(--panel-2); border-radius: 999px; padding: 1px 7px; }
   .tabs .company { margin-left: auto; color: var(--muted); font-size: 13px; }
   .view { display: none; min-height: 0; overflow: hidden; }
-  .view.active { display: grid; }
+  .view.active { display: grid; animation: fadein .16s ease-out; }
 
   /* ---------- 状態の帯 ---------- */
   .statusbar { display: flex; align-items: center; gap: 18px; padding: 0 14px; border-top: 1px solid var(--border); background: var(--panel); font-size: 11.5px; color: var(--muted); }
@@ -82,26 +87,28 @@
 
   /* ---------- キャラクター ---------- */
   .stage { display: flex; justify-content: center; align-items: flex-end; gap: 8px; padding: 44px 16px 4px; border-bottom: 1px solid var(--border); min-height: 226px; overflow: hidden; background: linear-gradient(180deg, transparent 0, transparent 60%, rgba(255,255,255,.035) 60%, rgba(255,255,255,.035)); }
-  .chara { position: relative; flex: 1 1 0; min-width: 0; max-width: 108px; text-align: center; color: var(--muted); font-size: 11px; transition: transform .3s; }
-  .chara .art { position: relative; z-index: 0; height: 150px; width: 100%; max-width: 106px; object-fit: contain; object-position: bottom; display: block; margin: 0 auto 2px; transform-origin: 50% 100%; animation: breathe 3.2s ease-in-out infinite; filter: drop-shadow(0 6px 6px rgba(0,0,0,.45)); }
+  /* 状態が変わると、動き（考える・話す・打つ）は最初のコマから始まる。前の動きの途中の姿勢から 1 コマで飛ばないように、
+     どの動きも --blend の間だけ最初のコマで待ち、その間に、前の姿勢から最初のコマまでを短い動きでつなぐ（下の repose） */
+  .chara { position: relative; flex: 1 1 0; min-width: 0; max-width: 108px; text-align: center; color: var(--muted); font-size: 11px; transition: transform .3s, opacity .3s, color .3s; }
+  .chara .art { position: relative; z-index: 0; height: 150px; width: 100%; max-width: 106px; object-fit: contain; object-position: bottom; display: block; margin: 0 auto 2px; transform-origin: 50% 100%; animation: breathe 3.2s ease-in-out var(--blend, 0s) infinite backwards; filter: drop-shadow(0 6px 6px rgba(0,0,0,.45)); transition: filter .3s; }
   .chara svg.art { width: 72px; height: 88px; overflow: visible; }
   .chara .name { position: relative; z-index: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .chara .eye { animation: blink 4.6s infinite; transform-origin: center; transform-box: fill-box; }
   .chara .mouth { transform-origin: center; transform-box: fill-box; }
-  .chara .tool { opacity: 0; transform-origin: 20% 80%; transform-box: fill-box; }
-  .chara .bubble { position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, 0); min-width: 56px; max-width: 220px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 5px 9px; font-size: 11.5px; line-height: 1.35; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 2; }
+  .chara .tool { opacity: 0; transform-origin: 20% 80%; transform-box: fill-box; transition: opacity .2s; }
+  .chara .bubble { position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, 0); min-width: 56px; max-width: 220px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 5px 9px; font-size: 11.5px; line-height: 1.35; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s, width .18s ease-out, color .2s, border-color .2s; pointer-events: none; z-index: 2; }
   .chara .bubble::after { content: ''; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; background: inherit; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); transform: translateX(-50%) rotate(45deg); }
   .chara.active { color: var(--text); transform: translateY(-6px) scale(1.08); }
   .chara.active .art { filter: drop-shadow(0 8px 10px rgba(0,0,0,.5)) drop-shadow(0 0 14px rgba(138,180,248,.45)); }
   .chara.active .bubble { opacity: 1; }
   .chara.thinking .bubble { color: var(--muted); font-style: italic; }
-  .chara.thinking .art { animation: think 1.6s ease-in-out infinite; }
-  .chara.talking .art { animation: speak .32s ease-in-out infinite alternate; }
+  .chara.thinking .art { animation: think 1.6s ease-in-out var(--blend, 0s) infinite backwards; }
+  .chara.talking .art { animation: speak .32s ease-in-out var(--blend, 0s) infinite alternate backwards; }
   .chara.talking .mouth { animation: talk .28s ease-in-out infinite alternate; }
-  .chara.working .art { animation: typing .36s ease-in-out infinite alternate; }
+  .chara.working .art { animation: typing .36s ease-in-out var(--blend, 0s) infinite alternate backwards; }
   .chara.working .tool { opacity: 1; animation: swing .5s ease-in-out infinite alternate; }
-  .chara.done .art { animation: hop .6s ease-out 2; }
-  .chara.error .art { animation: shake .4s ease-in-out 3; }
+  .chara.done .art { animation: hop .6s ease-out var(--blend, 0s) 2 backwards; }
+  .chara.error .art { animation: shake .4s ease-in-out var(--blend, 0s) 3 backwards; }
   .chara.error .bubble { border-color: var(--err); color: var(--err); }
   .chara.stopped { opacity: .55; }
   .chara .desk { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: 96px; height: 26px; pointer-events: none; z-index: 1; }
@@ -111,24 +118,26 @@
   .chara .laptop .screen { position: absolute; left: 2px; right: 2px; top: 2px; bottom: 2px; border-radius: 1px; background: #0f1520; overflow: hidden; }
   .chara .laptop .screen i { display: block; height: 2px; margin: 2px 2px 0; width: 0; background: #8ab4f8; border-radius: 1px; opacity: .9; }
   .chara .laptop .base { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; border-radius: 1px 1px 3px 3px; background: linear-gradient(180deg, #5b6474, #3a414d); }
-  .chara.working .laptop .screen i:nth-child(1) { animation: typeline 1.1s steps(8) infinite; }
-  .chara.working .laptop .screen i:nth-child(2) { animation: typeline 1.4s steps(10) .3s infinite; }
-  .chara.working .laptop .screen i:nth-child(3) { animation: typeline .9s steps(6) .6s infinite; }
-  .chara.working .laptop .base { animation: keys .18s steps(2) infinite; }
+  .chara.working .laptop .screen i:nth-child(1) { animation: typeline 1.1s linear infinite; }
+  .chara.working .laptop .screen i:nth-child(2) { animation: typeline 1.4s linear .3s infinite; }
+  .chara.working .laptop .screen i:nth-child(3) { animation: typeline .9s linear .6s infinite; }
+  .chara.working .laptop .base { animation: keys .6s ease-in-out infinite; }
   .chara.thinking .laptop .screen { background: #141a26; }
-  .chara.thinking .laptop .screen i:nth-child(1) { width: 60%; animation: cursor 1s steps(2) infinite; }
+  .chara.thinking .laptop .screen i:nth-child(1) { width: 60%; animation: cursor 1s ease-in-out infinite; }
   .chara.done .laptop .screen { background: #15351f; } .chara.done .laptop .screen i { width: 70%; background: #3ec46d; }
   .chara.error .laptop .screen { background: #3a1515; } .chara.error .laptop .screen i { width: 70%; background: #e06666; }
   .chara.stopped .laptop .screen { background: #0a0d12; } .chara.stopped .laptop .screen i { width: 0; }
-  .chara .fx { position: absolute; left: 76%; top: 26px; transform: translateX(-50%); font-size: 18px; font-weight: 700; opacity: 0; pointer-events: none; z-index: 3; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
-  .chara.thinking .fx::before { content: '…'; color: var(--muted); } .chara.thinking .fx { opacity: 1; animation: floaty 1.6s ease-in-out infinite; }
-  .chara.working .fx::before { content: '⚙'; color: #8ab4f8; } .chara.working .fx { opacity: .9; animation: spin 1.4s linear infinite; }
-  .chara.done .fx::before { content: '✓'; color: #3ec46d; } .chara.done .fx { opacity: 1; animation: pop .6s ease-out 1 forwards; }
-  .chara.error .fx::before { content: '!'; color: #e06666; } .chara.error .fx { opacity: 1; animation: pop .4s ease-out 1 forwards; }
-  .chara.stopped .fx::before { content: 'zz'; color: var(--muted); font-size: 13px; } .chara.stopped .fx { opacity: .8; animation: floaty 2.4s ease-in-out infinite; }
-  .chara.talking .fx { opacity: 0; }
-  @keyframes typeline { from { width: 0; } to { width: 90%; } }
-  @keyframes keys { 50% { filter: brightness(1.5); } }
+  /* 状態の印（… ⚙ ✓ ! zz）。絵と動きは data-kind で決め、消すときは .out で薄くする。
+     状態のクラスで絵を決めると、薄くなる前に絵が先に無くなって、1 コマで消えて見える */
+  .chara .fx { position: absolute; left: 76%; top: 26px; transform: translateX(-50%); font-size: 18px; font-weight: 700; opacity: 0; pointer-events: none; z-index: 3; text-shadow: 0 2px 4px rgba(0,0,0,.6); transition: opacity .2s; }
+  .chara .fx[data-kind="thinking"]::before { content: '…'; color: var(--muted); } .chara .fx[data-kind="thinking"] { opacity: 1; animation: floaty 1.6s ease-in-out infinite; }
+  .chara .fx[data-kind="working"]::before { content: '⚙'; color: #8ab4f8; } .chara .fx[data-kind="working"] { opacity: .9; animation: spin 1.4s linear infinite; }
+  .chara .fx[data-kind="done"]::before { content: '✓'; color: #3ec46d; } .chara .fx[data-kind="done"] { opacity: 1; animation: pop .6s ease-out 1 forwards; }
+  .chara .fx[data-kind="error"]::before { content: '!'; color: #e06666; } .chara .fx[data-kind="error"] { opacity: 1; animation: pop .4s ease-out 1 forwards; }
+  .chara .fx[data-kind="stopped"]::before { content: 'zz'; color: var(--muted); font-size: 13px; } .chara .fx[data-kind="stopped"] { opacity: .8; animation: floaty 2.4s ease-in-out infinite; }
+  .chara .fx.out { opacity: 0; }
+  @keyframes typeline { 0% { width: 0; opacity: .9; } 80% { width: 90%; opacity: .9; } 100% { width: 90%; opacity: 0; } }
+  @keyframes keys { 50% { filter: brightness(1.4); } }
   @keyframes typing { from { transform: translateY(0) rotate(-1deg); } to { transform: translateY(-2px) rotate(1deg); } }
   @keyframes cursor { 50% { opacity: .2; } }
   @keyframes floaty { 50% { transform: translate(-50%, -5px); } }
@@ -142,16 +151,22 @@
   @keyframes swing { from { transform: rotate(-18deg); } to { transform: rotate(22deg); } }
   @keyframes hop { 30% { transform: translateY(-14px) scaleX(.96); } 60% { transform: translateY(0); } }
   @keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-  @media (prefers-reduced-motion: reduce) { .chara .art, .chara .eye, .chara .mouth, .chara .tool, .chara .fx, .chara .laptop *, .nav .ava .art { animation: none !important; } }
+  @media (prefers-reduced-motion: reduce) { .chara .art, .chara .eye, .chara .mouth, .chara .tool, .chara .fx, .chara .laptop *, .nav .ava .art, .msg, .view.active, .menu.open .list, dialog[open], dialog[open]::backdrop { animation: none !important; } }
 
   /* ---------- 流れ ---------- */
   .stream { padding: 22px 28px; overflow: auto; }
+  /* 下の端に付いていく間（pinned）は、位置を動かすのを、人と、追いつく動きだけにする。ブラウザが自分で位置を合わせ直すと（scroll anchoring）、
+     畳んでいる行の高さが変わるたびに位置がずれ、人が上へ動かしたのと見分けが付かない。
+     読み返している間と履歴の欄では切らない。切ると、幅が変わって上の行の高さが変わったときに、読んでいた行を見失う */
+  #stream.pinned { overflow-anchor: none; }
   .empty { color: var(--muted); max-width: 560px; margin: 60px auto; text-align: center; }
   .empty h2 { font-weight: 500; color: var(--text); margin-bottom: 6px; }
   .msg { max-width: 860px; margin: 0 auto 14px; }
+  .msg.in { animation: msgin .2s ease-out; }   /* 今届いた行だけ、下から出す。開いた実行の今までの行まで動かすと、開くたびに全部が出直す */
+  @keyframes msgin { from { opacity: 0; transform: translateY(6px); } }
   .msg .who { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: flex; gap: 8px; align-items: center; }
   .msg .who b { color: var(--text); font-weight: 600; }
-  .msg .body { background: var(--panel); border-radius: var(--radius); padding: 12px 16px; white-space: pre-wrap; word-break: break-word; }
+  .msg .body { background: var(--panel); border-radius: var(--radius); padding: 12px 16px; white-space: pre-wrap; word-break: break-word; transition: background-color .2s, color .2s; }
   .msg.tool .body { background: transparent; border: 1px solid var(--border); padding: 8px 12px; font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
   .msg.tool .name { color: var(--tool); }
   .msg.tool details summary { cursor: pointer; list-style: none; }
@@ -213,7 +228,7 @@
   .cat { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .cat .btn, .cat > span { white-space: nowrap; flex-shrink: 0; }
   .cat .lbl { font-size: 13px; } .cat .lbl div { color: var(--muted); font-size: 11.5px; }
-  .bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; overflow: hidden; } .bar i { display: block; height: 100%; background: var(--accent); }
+  .bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; overflow: hidden; } .bar i { display: block; height: 100%; background: var(--accent); transition: width 1s linear; }
   .ra { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; align-items: center; margin-bottom: 6px; font-size: 12.5px; }
 
   /* ---------- 設定 ---------- */
@@ -238,24 +253,26 @@
   .staffrow .st img { height: 96px; display: block; margin: 0 auto 2px; filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); }
   /* Live2D のように動かす社員の絵。同じ絵を頭・体・脚の 3 枚に切り、重ねて別々に揺らす（呼吸、頭の傾き、体の揺れ）。
      重なりを持たせて切るので、傾けても継ぎ目が開かない。頭の傾きはマウスの位置にも付いてくる（--look） */
-  .puppet { position: relative; display: block; margin: 0 auto 2px; height: 96px; --look: 0deg; filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); }
+  /* --look を角度として登録する。登録していない変数は途中の値を持てないので、向きが 1 コマで変わる */
+  @property --look { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
+  .puppet { position: relative; display: block; margin: 0 auto 2px; height: 96px; --look: 0deg; transition: --look .3s ease-out; filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); }
   .puppet img { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: contain; }
   .puppet .legs { clip-path: inset(58% 0 0 0); }
   .puppet .body { clip-path: inset(24% 0 38% 0); transform-origin: 50% 70%; animation: pbody 4.2s ease-in-out infinite; animation-delay: var(--d, 0s); }
-  .puppet .head { clip-path: inset(0 0 70% 0); transform-origin: 50% 30%; transform: rotate(var(--look)); animation: phead 5.4s ease-in-out infinite; animation-delay: var(--d, 0s); transition: rotate .4s; }
-  .puppet:hover .body, .puppet:hover .head { animation-duration: 1.2s; }
+  .puppet .head { clip-path: inset(0 0 70% 0); transform-origin: 50% 30%; transform: rotate(var(--look)); animation: phead 5.4s ease-in-out infinite; animation-delay: var(--d, 0s); }
   @keyframes pbody { 0%, 100% { transform: scale(1, 1) rotate(0deg); } 50% { transform: scale(1.012, 1.025) rotate(.6deg); } }
   @keyframes phead { 0%, 100% { transform: translateY(0) rotate(var(--look)); } 30% { transform: translateY(-1.2px) rotate(calc(var(--look) + 2.4deg)); } 70% { transform: translateY(.6px) rotate(calc(var(--look) - 1.8deg)); } }
   /* 処理を軽くしたいときの切り替え（設定の「詳しい設定」）。既定はどちらも ON */
-  body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation: none !important; transition: none !important; }
+  body.no-anim *, body.no-anim *::before, body.no-anim *::after, body.no-anim *::backdrop { animation: none !important; transition: none !important; }
   body.no-chara .stage, body.no-chara .puppet, body.no-chara .nav .ava, body.no-chara .chara .art { display: none !important; }
-  @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .puppet .body, .puppet .head { animation: none; } .puppet, .bar i { transition: none !important; } }
 
   .partners-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
 
   /* ---------- 小さい窓 ---------- */
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; min-width: 360px; max-width: 560px; }
   dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog[open] { animation: risein .16s ease-out; } dialog[open]::backdrop { animation: fadein .16s ease-out; }
   dialog h3 { margin: 0 0 10px; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--text); }
   .toast { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 8px 16px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 99; }
   .toast.show { opacity: 1; }
@@ -599,6 +616,13 @@
     return r.json();
   };
 
+  // ---------- 動きを作らないとき ----------
+  // 設定の「動き」を切ったとき、OS で「動きを減らす」にしているとき、開いた実行の今までの出来事を一気に描いているとき（still）は、
+  // つなぎの動き（姿勢、吹き出しの幅、スクロール）を作らず、すぐ最後の形にする
+  const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let still = false;
+  const motionOff = () => still || lessMotion.matches || document.body.classList.contains('no-anim');
+
   // ---------- 小さい窓と知らせ ----------
   const toast = (text) => { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2400); };
   const dialog = (title, body, { confirm = false } = {}) => new Promise((resolve) => {
@@ -618,6 +642,7 @@
     if (name === 'history') loadHistory();
     if (name === 'deliverables') loadDeliverables();
     if (name === 'company') { loadIdeas(); loadOrg(); loadPartners(); }
+    if (name === 'work') workShown();
   };
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
   const showSettings = (sec) => {
@@ -853,14 +878,21 @@
     finally { btn.disabled = false; }
   });
   const gb = (n) => (n / 1e9).toFixed(1) + ' GB';
-  const pollers = {};
+  const pollers = {}, shownPct = {};   // shownPct: 棒を置く幅（%）。描き直す前に見えていた幅
   const renderCatalog = (catalog) => {
+    // 前の動きの途中で描き直すこともある（2 つ同時の取得、手で押した更新）。前の目標の幅から始めると、残りの分だけ 1 コマで飛ぶので、
+    // 画面に見えている幅を読んで、そこから続ける。見えていないとき（幅が読めない）は、前の目標の幅のままにする
+    $('catalog').querySelectorAll('.bar i[data-id]').forEach((i) => { const w = i.parentNode.clientWidth; if (w) shownPct[i.dataset.id] = i.getBoundingClientRect().width / w * 100; });
     $('catalog').innerHTML = catalog.map((m) => {
       const dl = m.downloading;
+      const pct = dl ? Math.max(0, Math.min(100, Number(dl.percent) || 0)) : 0;
       const action = m.downloaded ? '<span class="ok small">取得済み</span>' : dl ? `<span class="small">${dl.percent}%</span>` : `<button class="btn sm" data-dl="${esc(m.id)}">取得</button>`;
       const fit = m.fit ? `<div class="small ${m.fit.fits ? 'ok' : 'err'}">${m.fit.fits ? '入る' : '入らない'}: ${esc(m.fit.note)}</div>` : '';
-      return `<div class="cat"><div class="lbl">${esc(m.label)}<div>${gb(m.bytes)}</div>${fit}${dl ? `<div class="bar"><i style="width:${dl.percent}%"></i></div>` : ''}${dl && dl.error ? `<div class="err small">${esc(dl.error)}</div>` : ''}</div>${action}</div>`;
+      return `<div class="cat"><div class="lbl">${esc(m.label)}<div>${gb(m.bytes)}</div>${fit}${dl ? `<div class="bar"><i data-id="${esc(m.id)}" data-pct="${pct}" style="width:${shownPct[m.id] ?? pct}%"></i></div>` : ''}${dl && dl.error ? `<div class="err small">${esc(dl.error)}</div>` : ''}</div>${action}</div>`;
     }).join('');
+    // 描き直すたびに棒を新しい幅で置くと、1 秒ごとに飛ぶ。前の幅で置いてから新しい幅にして、間を動かす
+    catalog.forEach((m) => { if (m.downloading) shownPct[m.id] = Math.max(0, Math.min(100, Number(m.downloading.percent) || 0)); else delete shownPct[m.id]; });
+    $('catalog').querySelectorAll('.bar i[data-pct]').forEach((i) => { void i.offsetWidth; i.style.width = `${i.dataset.pct}%`; });
     catalog.filter((m) => m.downloading && !pollers[m.id]).forEach((m) => poll(m.id));
   };
   const poll = (id) => {
@@ -939,28 +971,96 @@
     stageEl.querySelectorAll('.chara').forEach((el) => { chara[el.dataset.role] = el; });
   };
   const STATES = ['active', 'thinking', 'talking', 'working', 'done', 'error', 'stopped'];
+  const BUSY = ['thinking', 'talking', 'working'];                      // 仕事の途中の状態
+  const ENDED = ['done', 'error', 'stopped'];                           // 終わったあとの状態
+  const ICONS = ['thinking', 'working', 'done', 'error', 'stopped'];    // 印（… ⚙ ✓ ! zz）を出す状態
+  // 姿勢をつなぐ。状態を変える直前の姿勢を読み、変えたあとの動きが待っている最初の姿勢まで、BLEND ミリ秒の動きで移す。
+  // CSS の動きは、同じ長さ（--blend）だけ最初のコマで待ってから始まるので、つなぎ終わった所から続く
+  const BLEND = 260;
+  stageEl.style.setProperty('--blend', `${BLEND}ms`);
+  const repose = (change) => {
+    const arts = motionOff() ? [] : Object.values(chara).map((el) => el.querySelector('.art')).filter((art) => art && art.animate);
+    const before = arts.map((art) => { const cs = getComputedStyle(art); return [art, cs.animationName, cs.transform]; });
+    change();
+    before.forEach(([art, name, from]) => {
+      if (getComputedStyle(art).animationName === name) return;       // 動きが変わらなければ、そのまま続く
+      if (art._blend) art._blend.cancel();                            // 前のつなぎを外すと、新しい動きの最初の姿勢が読める
+      const to = getComputedStyle(art).transform;
+      art._blend = from === to ? null : art.animate([{ transform: from }, { transform: to }], { duration: BLEND, easing: 'ease-in-out' });
+    });
+  };
+  // 状態の印。出すときは少し縮めた所から出し、消すときは絵を残したまま薄くする
+  const setFx = (el, kind) => {
+    const fx = el.querySelector('.fx');
+    if (!ICONS.includes(kind)) { fx.classList.add('out'); return; }
+    const fresh = fx.dataset.kind !== kind || fx.classList.contains('out');
+    fx.dataset.kind = kind; fx.classList.remove('out');
+    if (fresh && kind !== 'done' && kind !== 'error' && fx.animate && !motionOff()) fx.animate({ scale: [0.5, 1] }, { duration: 200, easing: 'ease-out' });
+  };
+  // 吹き出しの幅は文に合わせて変わる。文を書き換えるだけだと 1 コマで伸び縮みするので、前の幅から新しい幅へ動かす。
+  // 同じ状態のまま文が伸びていく間（same。生成中の 1 文字ごと）は、幅を固定せず、文に任せる。
+  // 1 文字ごとに幅の動きをやり直すと、幅が文に追いつかず、いちばん新しい文字が「…」で隠れる。
+  // 文の幅が今の幅から離れているとき（まとめて届いた文、縮む途中で追い越された幅）だけ、一定の速さで追いつく。速さが同じなら、やり直しても遅れない
+  const HUG = 20, GROW = 1.2;   // そのまま文に合わせる伸び（px。1 コマで進む距離）と、追いつく速さ（px/ミリ秒）
+  const setBubble = (el, text, same) => {
+    const b = el.querySelector('.bubble');
+    if (b.textContent === text) return;
+    const moving = el.classList.contains('active') && !motionOff();
+    const from = moving ? parseFloat(getComputedStyle(b).width) : 0;
+    if (b._grow) { b._grow.cancel(); b._grow = null; }   // 外すと、文に合う幅が読める
+    b.style.width = ''; b.textContent = text;
+    const to = moving ? parseFloat(getComputedStyle(b).width) : 0;
+    if (!(from > 0 && to > 0) || Math.abs(to - from) < 1) return;
+    if (same && to > from) {
+      if (to - from > HUG && b.animate) b._grow = b.animate({ width: [`${from}px`, `${to}px`] }, { duration: (to - from) / GROW, easing: 'linear' });
+      return;
+    }
+    b.style.width = `${from}px`; void b.offsetWidth; b.style.width = `${Math.ceil(to)}px`;
+  };
+  stageEl.addEventListener('transitionend', (e) => {
+    const t = e.target;
+    if (e.propertyName === 'opacity' && t.classList.contains('fx') && t.classList.contains('out')) delete t.dataset.kind;   // 消え終わった印は、動きも止める
+    if (e.propertyName === 'width' && t.classList.contains('bubble')) t.style.width = '';                                    // 動かし終わった吹き出しは、文に合う幅に任せる
+  });
   let talkTimer = null;
   const setChara = (role, cls, text) => {
     const el = chara[role]; if (!el) return;
-    if (cls === 'done' || cls === 'error' || cls === 'stopped' || cls === 'idle') {
-      el.classList.remove(...STATES);
-      if (cls !== 'idle') el.classList.add(cls, 'active');
-      if (cls === 'done' || cls === 'stopped') setTimeout(() => el.classList.remove('active', 'done', 'stopped'), 2600);
-    } else {
-      Object.values(chara).forEach((o) => { if (o !== el) o.classList.remove('active', 'thinking', 'talking', 'working'); });
-      el.classList.remove('thinking', 'talking', 'working', 'done', 'error', 'stopped');
-      el.classList.add('active', cls);
-    }
-    if (text !== undefined) el.querySelector('.bubble').textContent = text;
-    if (cls === 'talking') { clearTimeout(talkTimer); talkTimer = setTimeout(() => el.classList.remove('talking'), 1800); }
+    clearTimeout(el._end);      // 終わった印を片付ける予約。次の状態が来たら取り消す（残すと、次の仕事の途中で active を外してしまう）
+    const busy = BUSY.includes(cls);
+    // 同じ状態が続く間（話している途中の 1 文字ごと）は、クラスを変えない。変えなければ、動きも途切れない
+    const same = busy && el.classList.contains(cls) && el.classList.contains('active');
+    if (!same) repose(() => {
+      if (busy) {
+        Object.values(chara).forEach((o) => { if (o === el) return; o.classList.remove('active', ...BUSY); if (!ENDED.some((c) => o.classList.contains(c))) setFx(o, 'idle'); });
+        el.classList.remove(...BUSY, ...ENDED);
+        el.classList.add('active', cls);
+      } else {
+        el.classList.remove(...STATES);
+        if (cls !== 'idle') el.classList.add(cls, 'active');
+      }
+    });
+    setFx(el, cls);
+    if (text !== undefined) setBubble(el, text, same);
+    if (cls === 'done' || cls === 'stopped') el._end = setTimeout(() => { repose(() => el.classList.remove('active', 'done', 'stopped')); setFx(el, 'idle'); }, 2600);
+    if (cls === 'talking') { clearTimeout(talkTimer); talkTimer = setTimeout(() => repose(() => el.classList.remove('talking')), 1800); }
   };
   window.__setChara = setChara;
   const short = (t, n = 48) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
   const resetStage = () => Object.keys(chara).forEach((r) => setChara(r, 'idle', ''));
+  let speaking = '';   // 吹き出しに、生成中の文を出している役職
   const stageEvent = (ev) => {
+    if (ev.type === 'delta') {
+      // 空白や改行だけの文字では、吹き出しを書き換えない。話し始めに届くと吹き出しが空になって細い帯につぶれ、長い文のあとに届くと「…」が消える
+      if (!ev.role || !String(ev.text || '').trim()) return;
+      // 生成中の文は、その役職が話している間の文字に続ける。状態の文（考えています… など）や、前の確定した文には続けない
+      const said = speaking === ev.role ? (chara[ev.role]?.querySelector('.bubble').textContent.replace(/…$/, '') ?? '') : '';
+      speaking = ev.role;
+      setChara(ev.role, 'talking', short(said + ev.text));
+      return;
+    }
+    if (ev.role && speaking === ev.role) speaking = '';
     switch (ev.type) {
       case 'role_start': setChara(ev.role, 'thinking', '考えています…'); break;
-      case 'delta': setChara(ev.role, 'talking', short(ev.text ? (chara[ev.role]?.querySelector('.bubble').textContent.replace(/…$/, '') + ev.text) : '')); break;
       case 'text': setChara(ev.role, 'talking', short(ev.text)); break;
       case 'tool_call': setChara(ev.role, 'working', `${ev.name} を実行中…`); break;
       case 'tool_result': setChara(ev.role, 'thinking', `${ev.name} の結果を読んでいます…`); break;
@@ -971,8 +1071,9 @@
 
   // ---------- 流れ（仕事と履歴で同じ描き方） ----------
   const roleTitle = (role) => (state.roles.find((r) => r.role === role) || {}).title || role || '';
+  const whoHtml = (ev) => `<b>${esc(roleTitle(ev.role))}</b> <span>${esc(ev.at || '')}</span>`;
   const msgHtml = (ev) => {
-    const who = `<b>${esc(roleTitle(ev.role))}</b> <span>${esc(ev.at || '')}</span>`;
+    const who = whoHtml(ev);
     const wrap = (cls, html) => `<div class="msg ${cls}"><div class="who">${who}</div><div class="body">${html}</div></div>`;
     switch (ev.type) {
       case 'role_start': return wrap('role', `${esc(ev.title)} が開始 · ${esc(ev.model || '')} · ${ev.writes ? '書き込み可' : '読み取りのみ'}`);
@@ -987,18 +1088,109 @@
     }
   };
   const stream = $('stream');
+  // 流れの欄を下の端に付いていかせる。出来事のたびに scrollTop を下の端に書くと、1 コマで何十 px も飛び、
+  // 読み返している人の位置も奪う。下の端にいる間（pinned）だけ、残りの距離の一部ずつ進めて追いつく。
+  // 上へ動かした人は、自分で下の端に戻るまで追いかけない
+  const NEAR = 48, CATCH = 70;   // 結果を開いても下の端にいると見なす距離（px）と、追いつく速さ（ミリ秒。小さいほど速い）
+  let pinned = true, chasing = 0, chasedAt = 0, lastTop = 0;   // lastTop: 前に見た位置。これより上へ動いたら、人が動かした
+  // 付いていくか（pinned）を変える。欄の印は、CSS が、ブラウザの位置合わせを切るかどうかに使う
+  const pin = (on) => { pinned = on; stream.classList.toggle('pinned', on); };
+  pin(true);
+  const gap = () => stream.scrollHeight - stream.clientHeight - stream.scrollTop;
+  const pinBottom = () => { pin(true); stream.scrollTop = stream.scrollHeight; };
+  // 中身が縮むか欄が高くなると、ブラウザが位置を新しい端まで戻す。人が上へ動かしたのではないので、覚えている位置も端まで戻す。
+  // 戻さないまま行を足すと、次の scroll で「上へ動いて、端から離れている」と読み違えて、追いかけが止まったままになる。行を足す前に呼ぶ
+  const shrunk = () => { lastTop = Math.min(lastTop, Math.max(0, stream.scrollHeight - stream.clientHeight)); };
+  // 畳んでいる所（行、または行の中身）と、そこがこれから縮む高さ（px）を返す関数。畳む動きが縮める分は、追いかけない。
+  // 新しい行の分を先に端まで追いかけると、上の行は、いったん上へ動いてから、畳む動きに押されて下りてくる（往復して見える）。
+  // 位置を保って縮みに任せると、新しい行の分が縮むまで止まっていた上の行が、畳む動きの途中の速さで急に動き出す。
+  // 端から離れている距離を、これから縮む高さと同じ割合（share）で縮める。上の行は、畳み始めから畳み終わりまで、畳む動きと同じ調子で動く
+  const folds = new Map();
+  const pending = () => { let px = 0; folds.forEach((left) => { px += left(); }); return px; };
+  let share = 0;
+  const chase = (now) => {
+    const left = pending(), dt = Math.max(16, Math.min(64, now - chasedAt)); chasedAt = now;
+    let far = gap();
+    if (!pinned) { chasing = 0; return; }
+    if (!left) share = 0;
+    else if (far > share * left) share = Math.min(1, far / left);   // 新しく届いた行の分は、動かさずに、割合に入れる。縮む高さを超える分は、下で追いかける
+    else if (far < share * left) {                                   // 縮んだ分のうち、新しい行を見せるのに使わない分だけ、戻す
+      stream.scrollTop -= share * left - far;
+      far = gap(); lastTop = stream.scrollTop;                       // 自分で上へ動かした位置を覚える（人が上へ動かしたと読み違えない）
+    }
+    const d = far - left;                                            // 畳み終わったときの下の端までの距離
+    if (d > 3 * stream.clientHeight) { chasing = 0; pinBottom(); return; }   // 遠すぎるとき（隠れていた間にたまった）は、動かさずに着く
+    if (d >= 1) stream.scrollTop += Math.max(1, d * (1 - Math.exp(-dt / CATCH)));
+    else if (!left) { chasing = 0; stream.scrollTop = stream.scrollHeight; return; }    // 1 px を切ったら、端にぴったり着けて終える
+    chasing = requestAnimationFrame(chase);
+  };
+  const follow = () => {
+    if (!pinned) return;
+    if (motionOff()) { stream.scrollTop = stream.scrollHeight; return; }
+    if (!chasing) { chasedAt = performance.now(); share = 0; chasing = requestAnimationFrame(chase); }   // 割合は、追いかけ始めるたびに決め直す
+  };
+  stream.addEventListener('scroll', () => {
+    if (!stream.clientHeight) return;                 // 隠れている欄（別の画面を見ている間）は、位置も大きさも 0 に読める。下の端に戻ったと読み違えない
+    const top = stream.scrollTop, away = gap() > 2;
+    if (top < lastTop - 1 && away) pin(false);        // 上へ動かした（読み返している）。追いかける動きは下へしか進まないので、上へ動くのは人の操作
+    else if (!away) pin(true);                        // 下の端に戻った
+    if (!away || top > lastTop || top < lastTop - 1) lastTop = top;   // 上への 1 px 以下の動きは、ためて読む（ゆっくり上へ動かす人を見落とさない）
+  }, { passive: true });
+  // 人が結果（details）を開くと、動かしていないのに下の端から離れる。読んでいるので、追いかけない。
+  // 離れた距離だけで決めると、欄が低くなったとき（ウィンドウ、スマホのキーボード）や別の画面から戻ったときにも、追いかけをやめてしまう
+  stream.addEventListener('toggle', (e) => { if (e.target.open && gap() > NEAR) pin(false); }, true);
+  // 欄の大きさが変わったとき（ウィンドウ）も、下の端にいたなら下の端に置く（追いかけている間と畳んでいる間は、追いかける動きに任せる）
+  if (window.ResizeObserver) new ResizeObserver(() => { if (pinned && !chasing) stream.scrollTop = stream.scrollHeight; }).observe(stream);
+  // 別の画面から戻ったとき。隠れている間にたまった分を、何画面も流さずに、すぐ下の端に置く
+  const workShown = () => { if (pinned) pinBottom(); };
+  // 出てくる動き（in）は 1 回だけ。印を残すと、画面を切り替えて戻るたびに、その行がまた下から出直す
+  ['animationend', 'animationcancel'].forEach((name) => stream.addEventListener(name, (e) => { if (e.animationName === 'msgin') e.target.classList.remove('in'); }));
   let live = null;
-  const dropLive = () => { if (live) { live.remove(); live = null; } };
+  // 長い生成中の行（道具の呼び出しの引数が、何十行も流れたあと）を 1 コマで消すか縮めると、上の行がその高さだけ 1 コマで動く。
+  // 高さを何コマかに分けて畳む。次の行より少し高いだけの行は、そのまま入れ替える（入れ替わるだけで、ほとんど動かない）
+  const FOLD = 40;                                                 // そのまま縮めてよい高さ（px）
+  const foldTime = (px) => Math.max(160, Math.min(400, px));       // 畳む時間（ミリ秒）。高いほど長く、上限まで
+  const fold = (el, from) => {
+    el.style.overflow = 'hidden';
+    const below = parseFloat(getComputedStyle(el).marginBottom) || 0;
+    // fill: 動きが終わってから消すまでの間も、畳んだ形のままにする。付けないと、消す直前の 1 コマだけ元の高さに戻る
+    const a = el.animate({ height: [`${from}px`, '0px'], marginBottom: [`${below}px`, '0px'], opacity: [1, 0] }, { duration: foldTime(from), easing: 'ease-in-out', fill: 'forwards' });
+    folds.set(el, () => el.offsetHeight * (1 + below / from));   // 高さと下の余白は、同じ割合で縮む。欄から外れた行の高さは 0
+    a.onfinish = a.oncancel = () => { folds.delete(el); el.remove(); };
+  };
   const render = (ev) => {
     stageEvent(ev);
     if (stream.querySelector('.empty')) stream.innerHTML = '';
+    if (live && !live.isConnected) live = null;               // 欄を空にした（別の実行を開いた）あとに残った生成中の行には、書かない
+    if (!still) shrunk();                                     // 行を足す前に、ここまでに縮んでいた分（確定して短くなった行、高くなった欄）を位置に入れる
+    const fresh = motionOff() || !stream.clientHeight ? '' : ' in';   // 今届いた行の印。開いた実行の今までの行（still）、動きを切っているとき、見えていないときは付けない
     if (ev.type === 'delta') {
-      if (!live) { live = document.createElement('div'); live.className = 'msg live'; live.innerHTML = `<div class="who"><b>${esc(roleTitle(ev.role))}</b> <span class="small">生成中…</span></div><div class="body"></div>`; stream.appendChild(live); }
-      live.querySelector('.body').textContent += ev.text; stream.scrollTop = stream.scrollHeight; return;
+      if (!live) { live = document.createElement('div'); live.className = `msg live${fresh}`; live.innerHTML = `<div class="who"><b>${esc(roleTitle(ev.role))}</b> <span class="small">生成中…</span></div><div class="body"></div>`; stream.appendChild(live); }
+      live.querySelector('.body').textContent += ev.text; follow(); return;
     }
-    dropLive();
-    stream.insertAdjacentHTML('beforeend', msgHtml(ev)); stream.scrollTop = stream.scrollHeight;
+    const old = live, moving = fresh && old && old.animate;      // 高さを動かすのは、動きがあって、見えているときだけ
+    live = null;
+    if (ev.type === 'text' && old) {
+      // 生成中の行を、同じ場所で確定した行にする。消して出し直すと、同じ文が 1 回消えてから出る
+      const body = old.querySelector('.body'), from = moving ? body.offsetHeight : 0, top = stream.scrollTop;
+      old.className = old.className.replace('msg live', 'msg'); old.querySelector('.who').innerHTML = whoHtml(ev); body.textContent = ev.text;
+      const cut = moving ? from - body.offsetHeight : 0;           // 確定した文は、道具の呼び出しの分だけ短いことがある
+      if (cut > FOLD) {
+        const to = from - cut, a = body.animate({ height: [`${from}px`, `${to}px`] }, { duration: foldTime(cut), easing: 'ease-in-out' });
+        folds.set(body, () => Math.max(0, body.offsetHeight - to));
+        a.onfinish = a.oncancel = () => folds.delete(body);
+        stream.scrollTop = top;   // 短くなった高さを読んだ時に、ブラウザが位置を端まで戻している。高さを元から動かすので、位置も元に戻す
+      }
+    } else {
+      const from = moving ? old.offsetHeight : 0;
+      stream.insertAdjacentHTML('beforeend', msgHtml(ev));
+      if (fresh && stream.lastElementChild) stream.lastElementChild.classList.add('in');
+      if (old) { if (moving && from - stream.lastElementChild.offsetHeight > FOLD) fold(old, from); else old.remove(); }
+    }
+    follow();
   };
+  // 開いた実行の今までの出来事は、動かさずに一気に描く（1 件ずつ姿勢をつなぐと、長い実行で固まる）
+  const replay = (events) => { still = true; try { events.forEach(render); } finally { still = false; } pinBottom(); };
   const setRunning = (on) => {
     $('runBtn').disabled = on; $('stopBtn').style.display = on ? '' : 'none'; $('menuStop').disabled = !on;
     $('statusDot').className = 'dot' + (on ? ' running' : ''); $('statusText').textContent = on ? '実行中' : '待機中';
@@ -1011,7 +1203,7 @@
     state.current = id; stream.innerHTML = ''; renderNav(); resetStage(); show('work');
     const run = await api(`/api/runs/${id}`);
     if (turn !== opened) return;
-    run.events.forEach(render);
+    replay(run.events);
     setRunning(run.status === 'running');
     if (run.status === 'running') subscribe(id, run.events.length);
   };
@@ -1382,6 +1574,17 @@
       });
     });
   }, { passive: true });
+  // マウスを載せた社員は、揺れが速くなる。animation-duration を変えると、動きの途中の位置が 1 コマで飛ぶので、
+  // 再生の速さだけを変える（今の姿勢から続く）。載せている間は、1 往復が HOVER_MS になる
+  const HOVER_MS = 1200;
+  const quicken = (p, on) => p.querySelectorAll('.body, .head').forEach((img) => (img.getAnimations ? img.getAnimations() : []).forEach((a) => {
+    const ms = a.effect && a.effect.getTiming ? Number(a.effect.getTiming().duration) : 0;
+    if (ms > 0) a.updatePlaybackRate(on ? ms / HOVER_MS : 1);
+  }));
+  ['mouseover', 'mouseout'].forEach((name) => $('org').addEventListener(name, (e) => {
+    const p = e.target.closest ? e.target.closest('.puppet') : null;
+    if (p && !p.contains(e.relatedTarget)) quicken(p, name === 'mouseover');
+  }));
   const orgNode = (n, depth) => {
     const det = document.createElement('details');
     det.open = depth < 2 && n.kind !== 'division';
