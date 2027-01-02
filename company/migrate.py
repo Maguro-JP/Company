@@ -7,6 +7,8 @@
 - 作業場に無い物は足す。ある物は、ユーザーも AI も直していない（これまで配った版のどれかと同じ）ときだけ新しい同梱物に替え、
   同梱から消えた物は消す。手の入った物は書き換えない（AI が直したプロダクトと記録を、更新で消さない）。
   「配った版と同じか」は company/known_bundled.txt（tools/known_bundled.py が作る）で見る
+- 作業場に置いた同梱物の名前は data/bundled.json に残す。消すのはここに名前がある物だけ（空のファイルや写しは、
+  ユーザーの作った物でも中身が配った物と同じになる）。名前があるのに作業場に無い物は、ユーザーが消した物なので戻さない
 - 前の版の data/models の .gguf は共有の置き場（C:\\LLM\\gguf）へ移す。同じ名前があれば古い方を消す
 - 失敗しても例外で止めない。記録は作業場の migrate.log に残す
 """
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -82,6 +85,30 @@ def _bundled_files(root: Path):
                     yield item.relative_to(root), item
 
 
+EMPTY_HASH = content_hash(b"")
+REQUIRED = frozenset({Path("company.yaml")})   # 無いとアプリが開けないので、消されていても戻す
+
+
+def _load_placed(workspace: Path) -> set[Path] | None:
+    """作業場に置いた同梱物の名前。記録が無い（前の版の作業場）か読めないときは None。"""
+    try:
+        names = json.loads((workspace / paths.BUNDLED_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    return {Path(n) for n in names}
+
+
+def _save_placed(workspace: Path, placed: set[Path]) -> None:
+    record = workspace / paths.BUNDLED_RECORD
+    try:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        paths.write_text_atomic(record, json.dumps(sorted(p.as_posix() for p in placed), ensure_ascii=False, indent=0))
+    except OSError as exc:
+        _log(workspace, f"save {paths.BUNDLED_RECORD} failed: {exc}")
+
+
 def refresh_bundled(app_root: Path, workspace: Path, known: set[str] | None = None) -> dict[str, int]:
     """更新で変わった同梱物を作業場に反映する。手の入っていない物（配った版のどれかと同じ）だけを替え・消す。"""
     known = known_hashes(app_root) if known is None else known
@@ -104,11 +131,14 @@ def refresh_bundled(app_root: Path, workspace: Path, known: set[str] | None = No
                 result["kept"] += 1
         except OSError:
             result["kept"] += 1
+    placed = _load_placed(workspace)
     for rel, item in list(_bundled_files(workspace)):
-        if rel in bundled:
+        if rel in bundled or (placed is not None and rel not in placed):
             continue
         try:
-            if _sha256(item) in known:
+            cur = _sha256(item)
+            # 空のファイルは、だれが作っても同じ中身なので、配った物とは言い切れない
+            if cur in known and cur != EMPTY_HASH:
                 item.unlink()
                 result["removed"] += 1
         except OSError:
@@ -162,10 +192,17 @@ def ensure_workspace(app_root: Path, workspace: Path) -> int:
     if refreshed["updated"] or refreshed["removed"]:
         _log(workspace, f"refresh_bundled: {refreshed}")
     added = 0
-    for name in paths.WORKSPACE_ITEMS:
-        src = app_root / name
-        if src.exists():
-            added += copy_missing(src, workspace / name)
+    # 同梱から消えても作業場に残っている物は、次の起動でも見分けられるように名前を残す
+    before = _load_placed(workspace) or set()
+    placed = {rel for rel in before if (workspace / rel).exists()}
+    try:
+        for rel, src in _bundled_files(app_root):
+            if rel not in before or rel in REQUIRED:
+                added += copy_missing(src, workspace / rel)
+            placed.add(rel)
+    finally:
+        # 途中で写せなくなっても、消された物を次の起動で戻さないように、それまでの名前を残す
+        _save_placed(workspace, before | placed if sys.exc_info()[0] else placed)
     (workspace / "data" / "decisions").mkdir(parents=True, exist_ok=True)
     ensure_ignore(workspace)
     untrack_keys(workspace)

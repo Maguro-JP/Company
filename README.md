@@ -14,7 +14,7 @@ Windows のアプリウィンドウ（またはブラウザ）から操作する
 | 置き場 | 中身 | 更新のとき |
 |---|---|---|
 | `C:\Program Files\Company\` | プログラム（company、ui、同梱の Python、app.py） | 丸ごと置き換える。書き換えない |
-| `C:\ProgramData\Company\` | 作業場（company.yaml、agents、product、docs、data）。AI がここを書き換え、git のリポジトリとして履歴を持つ | 残す。新しい版で増えたファイルを足し、手を入れていない同梱物（会社の形、役職の指示など）は新しい版に替える。直した物は触らない（`company/migrate.py`、配った版の表は `company/known_bundled.txt`） |
+| `C:\ProgramData\Company\` | 作業場（company.yaml、agents、product、docs、data）。AI がここを書き換え、git のリポジトリとして履歴を持つ | 残す。新しい版で増えたファイルを足し、手を入れていない同梱物（会社の形、役職の指示など）は新しい版に替える。直した物と自分で作った物は触らず、消した同梱物は戻さない（`company.yaml` だけは戻す。`company/migrate.py`、配った版の表は `company/known_bundled.txt`） |
 | `C:\LLM\gguf\` | 言葉の模型。自作のアプリどうしで共有する | 残す。アンインストールでも消さない |
 
 作業場を ProgramData に置くのは、利用者名が全角だと AppData の道で llama.cpp が模型を開けないため。
