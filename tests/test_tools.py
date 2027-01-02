@@ -270,6 +270,7 @@ class ListFilesDirectoryTest(unittest.TestCase):
             self.assertEqual(toolkit.list_files({"pattern": "docs/"}), "docs/sub/a.md")
             self.assertIn("空のディレクトリ", toolkit.list_files({"pattern": "data/decisions"}))
             self.assertEqual(toolkit.list_files({"pattern": "nothing"}), "（該当なし）")
+            self.assertIn("docs/sub/a.md", toolkit.read_file({"path": "docs"}))   # 読もうとしたときも、中をその場で見せる
 
 
 class ListFilesBoundaryTest(unittest.TestCase):
