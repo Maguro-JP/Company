@@ -302,6 +302,28 @@ class RealInferenceTest(unittest.TestCase):
         self.assertGreater(result.usage["output"], 0)
 
 
+class SeveralCallsTest(unittest.TestCase):
+    """B-057: 1 回の返事に囲みで並べた呼び出しのうち、2 つ目から後ろ（書き込み）が、黙って捨てられていた。"""
+
+    TOOLS = [ToolSpec(n, n, {}) for n in ("read_file", "write_file", "list_files")]
+
+    def names(self, *calls):
+        raw = "\n\n".join(f'```json\n{{"name": "{n}", "arguments": {{"path": "{p}"}}}}\n```' for n, p in calls)
+        turn = local_llm.BuiltinProvider.__new__(local_llm.BuiltinProvider)._turn_from(raw, {}, self.TOOLS)
+        return [(c.name, c.arguments["path"]) for c in turn.tool_calls]
+
+    def test_distinct_calls_all_run_in_order(self):
+        calls = [("read_file", "README.md"), ("write_file", "app.py")]
+        self.assertEqual(self.names(*calls), calls)
+
+    def test_repeats_unknown_tools_and_blind_overwrites_do_not_run(self):
+        read = ("read_file", "a.md")
+        self.assertEqual(self.names(read, read, read), [read])
+        self.assertEqual(self.names(read, ("delete_all", "x"), ("write_file", "b.md")), [read])
+        self.assertEqual(self.names(read, ("write_file", "a.md")), [read])
+        self.assertEqual(len(self.names(*[("read_file", f"{i}.md") for i in range(9)])), local_llm.MAX_CALLS)
+
+
 class CountTokensTest(unittest.TestCase):
     def test_engine_failure_falls_back_without_writing_the_text(self):
         """数えられなくても実行を続け、社員に渡した本文を記録に残さない。"""

@@ -568,6 +568,31 @@ def parse_tool_call(text: str, known: Collection[str] | None = None) -> tuple[st
     return text[:at].strip(), ToolCall(id=f"call_{abs(hash(raw)) % 10**8}", name=data["name"], arguments=args)
 
 
+MAX_CALLS = 3   # 1 回の返事から実行する道具の数の上限（値は推測）
+
+
+def more_calls(raw: str, first: ToolCall, known: Collection[str]) -> list[ToolCall]:
+    """最初の呼び出しの後ろに、別の ``` の囲みで並んだ呼び出し。
+
+    3B は「読む」と「書く」を 1 回の返事に並べて書く。最初だけを実行すると、書き込みが毎回捨てられ、モデルは済んだと思って
+    また読むので、何も作らないまま終わる（B-057 の実走）。同じ呼び出しの繰り返しと、知らない道具は数えない。
+    同じ返事で読んだファイルへの書き込みは、中身を見ずに書いた物なので、読んだ結果を見てから書かせる。"""
+    calls = [first]
+    for block in JSON_BLOCK_RE.finditer(raw):
+        _, call = parse_tool_call(block.group(0), known)
+        if call is None or call.name not in known:
+            break
+        if any((c.name, c.arguments) == (call.name, call.arguments) for c in calls):
+            continue
+        path = call.arguments.get("path")
+        if call.name in ("write_file", "edit_file") and any(c.name == "read_file" and c.arguments.get("path") == path for c in calls):
+            break
+        calls.append(call)
+        if len(calls) >= MAX_CALLS:
+            break
+    return calls[1:]
+
+
 def broken_call(raw: str, known: Collection[str]) -> bool:
     """返事の頭が道具の呼び出しの JSON の形なのに、読めなかったか。答えに載っただけの JSON（読めて、呼び出しではない物）は数えない。"""
     if not _CALL_SHAPE.match(raw):
@@ -788,12 +813,13 @@ class BuiltinProvider:
             known = {str(getattr(tool, "name", "")) for tool in tools}
             text, call = parse_tool_call(raw, known)
             malformed = call is None and broken_call(raw, known)
+            calls = [call, *more_calls(raw, call, known)] if call else []
         else:
             # 道具を渡していないのに道具の形を書いたら、それは答えではないので文だけを残す（上限で答えを書かせる 1 回）
-            text, call, malformed = strip_tool_shapes(raw), None, False
+            text, call, malformed, calls = strip_tool_shapes(raw), None, False, []
         return Turn(
             text=text,
-            tool_calls=[call] if call else [],
+            tool_calls=calls,
             assistant_message={"role": "assistant", "content": raw.strip() + ("</tool_call>" if call and "</tool_call>" not in raw else "")},
             usage={"input": int(usage.get("prompt_tokens", 0)), "output": int(usage.get("completion_tokens", 0))},
             cut=cut and call is None,
