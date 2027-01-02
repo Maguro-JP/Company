@@ -15,6 +15,7 @@ data/runs/
 data/ideas.jsonl
 data/tasks.json
 data/task_links.json
+data/task_links_seen.json
 data/watches.json
 data/phone.json
 data/trash/
