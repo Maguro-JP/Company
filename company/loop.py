@@ -44,6 +44,15 @@ class _Stopped(Exception):
 TOOL_STOP_GRACE = 15.0   # 推測の値。止めた道具の後始末（子の処理を止める）を待つ上限。kill_tree と後の待ちの合計に合わせる
 
 
+def _is_answer(turn: Turn) -> bool:
+    """道具を渡さずに書かせた返事が、答えとして読めるか。"""
+    return bool(turn.text) and not (turn.tool_calls or turn.cut or turn.malformed or "<tool_call>" in turn.text)
+
+
+MAX_REPEATS = 3   # 推測の値。同じ結果の呼び出しがこれだけ続いたら、調べ終えたとみなす。上限まで回すと、時間だけがかかる
+REPEAT_NOTE = "\n（前と同じ結果です。同じ呼び出しを繰り返さず、答えを書くか、別の道具を呼んでください）"
+
+
 def _within(limit: int, fn: Callable[[dict[str, Any]], str], args: dict[str, Any]) -> str:
     """結果の上限を道具に知らせて動かす。道具のスレッドの中で呼ぶ（別のスレッドで置いた値は見えない）。"""
     token = result_limit.set(limit)
@@ -138,7 +147,7 @@ def _notes(history: list[Any], limit: int) -> str:
     each = max(300, limit * 3 // 10)
     seen: list[str] = []
     for item in history[1:]:
-        text = _history_text(item)
+        text = _history_text(item).replace(REPEAT_NOTE, "")
         if text and text[:each] not in seen:
             seen.append(text[:each])
     return "\n---\n".join(seen)[:limit]
@@ -200,6 +209,18 @@ def run_loop(
                 raise _Stopped
         return complete(messages, offered)
 
+    def conclude() -> Turn:
+        """道具を渡さず、仕事の文と道具の結果の控えだけから、答えを書かせる。往復の履歴は渡さない。
+        自分の道具の呼び出しが並んだ履歴を渡すと、小さいモデルは「道具はもう使えない」と言っても、呼び出しの形を書いた（実走）。"""
+        nonlocal history
+        history = [provider.user_message(
+            task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + _notes(history, notes_chars) +
+            "\n\n道具は使わずに、指示への答えだけを短く書いてください。終わっていない作業があるときだけ、最後に 1 行で書いてください。")]
+        last = ask(history, [])
+        for key, value in (last.usage or {}).items():
+            usage[key] = usage.get(key, 0) + int(value or 0)
+        return last
+
     def stopped(turns: int) -> LoopResult:
         emit({"type": "status", "role": role, "text": "停止しました"})
         return LoopResult(final_text, turns, tool_calls_total, usage, "stopped")
@@ -210,6 +231,8 @@ def run_loop(
     malformed = 0
     empty = 0
     cut = 0
+    seen: dict[tuple[str, str], str] = {}   # 済んだ道具の呼び出しと、その結果
+    repeats = 0                             # 新しいことが分からない呼び出しが、続いた数
 
     for turn in range(1, max_turns + 1):
         if stop is not None and stop.is_set():
@@ -226,18 +249,13 @@ def run_loop(
             # 途中の往復を落とし、道具なしで答えだけを書かせる（3B・8192 の実走で 3 回目の道具のあとに起きた）
             if _is_context_error(exc) and len(history) > 1:
                 emit({"type": "status", "role": role, "text": "文脈がいっぱいになったので、ここまでで分かったことから答えをまとめさせます"})
-                history = [provider.user_message(
-                    task + "\n\nここまでに調べて分かったこと（抜粋）:\n" + _notes(history, notes_chars) +
-                    "\n\n道具は使わずに、指示への答えだけを短く書いてください。終わっていない作業があるときだけ、最後に 1 行で書いてください。")]
                 try:
-                    result = ask(history, [])
+                    result = conclude()
                 except _Stopped:
                     return stopped(turn - 1)
                 except ProviderError as exc2:
                     emit({"type": "error", "role": role, "text": str(exc2)})
                     return LoopResult(final_text, turn, tool_calls_total, usage, "error")
-                for key, value in (result.usage or {}).items():
-                    usage[key] = usage.get(key, 0) + int(value or 0)
                 if result.text and not result.cut:  # ここでも途中で切れた文は、答えにしない
                     final_text = result.text
                     emit({"type": "text", "role": role, "text": result.text, "turn": turn})
@@ -351,6 +369,12 @@ def run_loop(
                     output = f"ツール実行エラー: {type(exc).__name__}: {exc}"
             if result_chars and len(output) > result_chars:
                 output = output[:result_chars] + f"\n...（長いので {len(output) - result_chars} 文字を省きました。要る所だけを読み直してください）"
+            key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False, default=str))
+            # つないだツールの道具（名前に __）は、向こうの作業が終わるのを、同じ呼び出しで待つことがあるので数えない
+            repeats = repeats + 1 if seen.get(key) == output and "__" not in call.name else 0
+            seen[key] = output
+            if repeats:
+                output += REPEAT_NOTE
             results.append((call, output))
             emit({
                 "type": "tool_result",
@@ -360,22 +384,35 @@ def run_loop(
                 "ms": int((time.time() - started) * 1000),
             })
         history.extend(provider.tool_results(results))
+        if repeats >= MAX_REPEATS:
+            emit({"type": "status", "role": role, "text": f"同じ道具を呼んで同じ結果になることが {repeats} 回続いたので、ここまでで分かったことから答えをまとめさせます"})
+            break
 
     if stop is not None and stop.is_set():  # 最後のターンの道具の間に止められたら、答えを書かせに行かない
-        return stopped(max_turns)
-    emit({"type": "status", "role": role, "text": f"ターン上限 {max_turns} に達しました"})
-    # 道具を呼び続けて答えを出さずに上限に来た（Windows の実走 run 37）。道具を渡さず、答えだけを 1 回書かせる。
-    # 途中で前置きを出していても、それは答えではないので必ず書かせる
+        return stopped(turn)
+    looping = repeats >= MAX_REPEATS
+    if not looping:
+        emit({"type": "status", "role": role, "text": f"ターン上限 {max_turns} に達しました"})
+    # 道具を呼び続けて答えを出さずにここへ来た（Windows の実走 run 37）。道具を渡さず、答えだけを書かせる。
+    # 途中で前置きを出していても、それは答えではないので必ず書かせる。読めない返事なら、往復の履歴を外してもう一度だけ書かせる
     try:
-        history.append(provider.user_message("ターンの上限です。道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
+        history.append(provider.user_message("道具はもう使えません。ここまでに分かったことから、指示への答えだけを文で書いてください。"))
         last = ask(history, [])
         for k, v in (last.usage or {}).items():
             usage[k] = usage.get(k, 0) + int(v or 0)
-        if last.text and not last.tool_calls and not last.cut and not last.malformed and "<tool_call>" not in last.text:
+        if not _is_answer(last):
+            last = conclude()
+        if _is_answer(last):
             final_text = last.text
-            emit({"type": "text", "role": role, "text": last.text, "turn": max_turns + 1})
+            emit({"type": "text", "role": role, "text": last.text, "turn": turn + 1})
+            if looping:
+                emit({"type": "status", "role": role, "text": f"完了（{turn} ターン, {tool_calls_total} ツール呼び出し）"})
+                return LoopResult(final_text, turn, tool_calls_total, usage, "done")
     except _Stopped:
-        return stopped(max_turns)
-    except Exception as exc:  # noqa: BLE001  # 答えを書かせる 1 回は失敗しても止めない
+        return stopped(turn)
+    except Exception as exc:  # noqa: BLE001  # 答えを書かせる所は失敗しても止めない
         emit({"type": "status", "role": role, "text": f"最後の答えを書かせられませんでした: {exc}"})
+    if looping:
+        emit({"type": "error", "role": role, "text": "モデルが同じ道具を呼び続けて、答えを書けませんでした。指示を短く分けるか、設定で大きいモデルを選んでください"})
+        return LoopResult(final_text, turn, tool_calls_total, usage, "error")
     return LoopResult(final_text, max_turns, tool_calls_total, usage, "max_turns")
