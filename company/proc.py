@@ -20,6 +20,8 @@ POLL_SEC = 0.2   # 待つ間に「止める」を見る間隔。推測の値
 
 # いまの実行の「止める」の合図。道具の引数はモデルが書く物なので、合図は引数に混ぜずに、実行するスレッドに持たせる（loop.py が入れる）
 current_stop: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("current_stop", default=None)
+# 道具の結果 1 つを模型に返す上限の文字数。0 なら上限なし。read_file が、続きの行の番号を見せた分に合わせるために見る
+result_limit: contextvars.ContextVar[int] = contextvars.ContextVar("result_limit", default=0)
 
 
 def stop_requested() -> bool:

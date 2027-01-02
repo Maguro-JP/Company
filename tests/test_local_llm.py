@@ -166,19 +166,22 @@ class FirstCallNoteTest(unittest.TestCase):
         self.assertIn("<tool_call>", local_llm.FIRST_CALL_NOTE)
         self.assertNotIn(local_llm.FIRST_CALL_NOTE.strip(), sent[0]["content"])
 
-    def test_note_stays_on_the_task_in_later_turns_and_is_not_added_to_results(self):
-        """2 回目からも同じ場所に足す（先頭からの一致を崩さない）。道具の結果と、やり直しの一言には足さない。"""
+    def test_after_a_result_the_note_asks_for_the_answer_instead(self):
+        """道具の結果が載ったら「まず道具を」を外し、いちばん新しい結果の後ろで、答えられるなら答えるように言う。
+        外さないと、3B は上限まで道具を呼び続けて、答えを書かなかった（本物のモデルの実走）。やり直しの一言には足さない。"""
         p = local_llm.BuiltinProvider.__new__(local_llm.BuiltinProvider)
         call = ToolCall(id="c1", name="read_file", arguments={"path": "README.md"})
         history = [
             {"role": "user", "content": "仕事の文"},
             {"role": "assistant", "content": '<tool_call>{"name": "read_file", "arguments": {"path": "README.md"}}</tool_call>'},
             *p.tool_results([(call, "中身")]),
-            {"role": "user", "content": "短く書き直してください"},
         ]
         _, sent = self._sent(history, [self.SPEC])
-        self.assertEqual(sent[1]["content"], "仕事の文" + local_llm.FIRST_CALL_NOTE)
-        self.assertEqual([m["content"] for m in sent[2:]], [m["content"] for m in history[1:]])
+        said = [m["content"] for m in history]
+        self.assertEqual([m["content"] for m in sent[1:]], [*said[:-1], said[-1] + local_llm.AFTER_RESULT_NOTE])
+        retry = [*history, {"role": "assistant", "content": "長い文"}, {"role": "user", "content": "短く書き直してください"}]
+        _, sent = self._sent(retry, [self.SPEC])
+        self.assertEqual([m["content"] for m in sent[1:]], [m["content"] for m in retry])
 
     def test_no_note_without_tools(self):
         """道具を渡さない回（上限で答えを書かせる 1 回）には足さない。"""

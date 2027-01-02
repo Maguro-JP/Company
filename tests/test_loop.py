@@ -118,7 +118,7 @@ class LocalLLMLoopTest(unittest.TestCase):
     def test_tools_are_advertised_in_openai_format(self):
         _, llm = self._run([{"text": "何もしない"}])
         names = {t["function"]["name"] for t in llm.requests[0]["tools"]}
-        self.assertEqual(names, {"read_file", "list_files", "run_command", "write_file"})
+        self.assertEqual(names, {"read_file", "list_files", "run_command", "write_file", "edit_file"})
         self.assertEqual(llm.requests[0]["messages"][0]["role"], "system")
 
     def test_read_only_roles_cannot_write(self):

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from company import loop, proc  # noqa: E402
 from company import tools as toolkit  # noqa: E402
+from company.providers import ToolCall, Turn  # noqa: E402
 
 PY = f'"{sys.executable}"'   # 道に空白が入っても通るように包む（配布版の Program Files）
 
@@ -162,6 +166,110 @@ class WriteFileGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LongFileTest(unittest.TestCase):
+    """道具の結果の上限より長いファイルでも、続きを読めて、直した所の外が消えない（B-039）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        patch = mock.patch.object(toolkit, "ROOT", self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.lines = [f"{i} 行目です。中身を読み切れるかを見ます。" for i in range(1, 401)]
+        self.file = self.root / "long.md"
+        self.file.write_text("\n".join(self.lines) + "\n", encoding="utf-8", newline="\n")
+
+    def limited(self, chars):
+        token = proc.result_limit.set(chars)
+        self.addCleanup(proc.result_limit.reset, token)
+
+    def test_following_the_note_reads_the_whole_file_without_gaps(self):
+        self.limited(1200)
+        got, start = [], 1
+        for _ in range(60):
+            out = toolkit.read_file({"path": "long.md", "start_line": start})
+            self.assertLessEqual(len(out), 1200)   # 超えると、loop がもう一度切って、続きの番号が合わなくなる
+            body, _, note = out.partition("\n...（")
+            got += body.split("\n")
+            if not note:
+                break
+            start = int(re.search(r"start_line=(\d+)", note)[1])
+        self.assertEqual([x for x in got if x], self.lines)
+
+    def test_the_limit_of_the_run_reaches_the_tool(self):
+        """実行の上限（内蔵エンジンは文脈に合わせて小さい）を道具が知っていて、loop が切り直さずに、続きの番号が残る。"""
+        class Once:
+            name, sent = "fake", []
+            user_message = staticmethod(lambda text: {"role": "user", "content": text})
+
+            def complete(self, system, history, tools, temperature):
+                call = [] if len(history) > 1 else [ToolCall(id="1", name="read_file", arguments={"path": "long.md"})]
+                return Turn(text="" if call else "読みました", tool_calls=call, assistant_message={"role": "assistant", "content": ""})
+
+            def tool_results(self, results):
+                self.sent += [out for _, out in results]
+                return [{"role": "user", "content": out} for _, out in results]
+
+        for stop in (None, threading.Event()):   # 止める合図があるときは、道具は別のスレッドで動く
+            p = Once()
+            p.sent = []
+            loop.run_loop(p, "s", "読んで", toolkit.READ_ONLY, lambda ev: None, result_chars=1200, stop=stop)
+            self.assertLessEqual(len(p.sent[0]), 1200)
+            self.assertRegex(p.sent[0], r"start_line=\d+）$")
+
+    def test_odd_start_lines(self):
+        self.assertTrue(toolkit.read_file({"path": "long.md", "start_line": "10"}).startswith("10 行目"))
+        self.assertIn("400 行", toolkit.read_file({"path": "long.md", "start_line": 999}))
+        for bad in ("三", [], 0, -5, None):
+            self.assertTrue(toolkit.read_file({"path": "long.md", "start_line": bad}).startswith("1 行目"), bad)
+
+    def test_edit_changes_only_the_named_part(self):
+        self.assertIn("直しました", toolkit.edit_file({"path": "long.md", "old": "399 行目です。", "new": "399 行目を直しました。"}))
+        after = self.file.read_text(encoding="utf-8").split("\n")
+        self.assertEqual([i for i, (a, b) in enumerate(zip(after, self.lines), 1) if a != b], [399])
+        self.assertEqual(len(after), 401)
+
+    def test_edit_refuses_what_it_cannot_place_and_writes_nothing(self):
+        before = self.file.read_bytes()
+        (self.root / "data").mkdir()
+        (self.root / "data" / "settings.json").write_text('{"api_key": "x"}', encoding="utf-8")
+        for args, why in (({"old": "無い文", "new": "x"}, "見つかりません"), ({"old": "中身を読み切れるか", "new": "x"}, "400 か所"),
+                          ({"old": "", "new": "x"}, "old"), ({"old": "1 行目"}, "new")):
+            self.assertIn(why, toolkit.edit_file({"path": "long.md", **args}))
+        self.assertIn("鍵", toolkit.edit_file({"path": "data/settings.json", "old": "x", "new": "y"}))
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_edit_keeps_windows_line_ends(self):
+        self.file.write_bytes("一\r\n二\r\n三\r\n".encode())
+        toolkit.edit_file({"path": "long.md", "old": "一\n二", "new": "一\n二の次"})
+        self.assertEqual(self.file.read_bytes(), "一\r\n二の次\r\n三\r\n".encode())
+
+    def test_overwriting_a_long_file_with_its_visible_part_is_refused(self):
+        self.limited(1200)
+        before = self.file.read_bytes()
+        out = toolkit.write_file({"path": "long.md", "content": "\n".join(self.lines[:30])})
+        self.assertIn("edit_file", out)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertIn("書き込みました", toolkit.write_file({"path": "long.md", "content": "\n".join(self.lines[:390])}))
+
+
+class ListFilesDirectoryTest(unittest.TestCase):
+    """ディレクトリの名前だけを渡されたら、その中を並べる。「該当なし」を返すと、read_file の「list_files を使ってください」と
+    行き来して、3B が上限まで同じ 2 つを呼び続けた（B-051 の実走）。"""
+
+    def test_directory_name_lists_its_contents(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "data" / "decisions").mkdir(parents=True)
+        (tmp / "docs" / "sub").mkdir(parents=True)
+        (tmp / "docs" / "sub" / "a.md").write_text("中", encoding="utf-8")
+        with mock.patch.object(toolkit, "ROOT", tmp):
+            self.assertEqual(toolkit.list_files({"pattern": "docs"}), "docs/sub/a.md")
+            self.assertEqual(toolkit.list_files({"pattern": "docs/"}), "docs/sub/a.md")
+            self.assertIn("空のディレクトリ", toolkit.list_files({"pattern": "data/decisions"}))
+            self.assertEqual(toolkit.list_files({"pattern": "nothing"}), "（該当なし）")
 
 
 class ListFilesBoundaryTest(unittest.TestCase):

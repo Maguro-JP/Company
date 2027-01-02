@@ -431,6 +431,8 @@ def tool_instructions(tools: list[ToolSpec]) -> str:
 # 道具を 1 回も呼ばない（3B の実走で、作る役職も読む指示の役職も 3 回中 0 回。足すと 3 回中 3 回）。文は推測で決めた
 FIRST_CALL_NOTE = ("\n\nまず、道具を 1 つだけ呼んでください。計画や手順は書かず、"
                    '<tool_call>{"name": "道具の名前", "arguments": {…}}</tool_call> の形だけを返してください。')
+AFTER_RESULT_NOTE = ("\n\nこの結果で指示に答えられるなら、道具を呼ばずに、答えだけを文で書いてください。"
+                     "足りないときだけ、まだ試していない道具を 1 つ呼んでください。")
 
 
 def _first_json_object(text: str, start: int) -> tuple[str, int, int] | None:
@@ -582,12 +584,15 @@ def _stub(content: str) -> str:
 
 def _clip_to(engine, content: str, limit: int) -> str:
     """道具の結果を、字句の数が limit に収まる所まで切り詰める。文字と字句の比は中身で変わるので、数え直しながら縮める。"""
-    have, keep, cut = _count_tokens(engine, content), len(content), content
+    # 結果の後ろに足した一言（AFTER_RESULT_NOTE）は残す。後ろから切るので、分けないと、長い結果のときだけ消える
+    note = AFTER_RESULT_NOTE if content.endswith(AFTER_RESULT_NOTE) else ""
+    content = content.removesuffix(AFTER_RESULT_NOTE)
+    have, keep, cut = _count_tokens(engine, content + note), len(content), content + note
     for _ in range(8):
         if have <= limit:
             break
         keep = max(1, int(keep * limit / max(1, have) * 0.95))
-        cut = content[:keep] + _CLIP_NOTE
+        cut = content[:keep] + _CLIP_NOTE + note
         have = _count_tokens(engine, cut)
     return cut
 
@@ -636,11 +641,17 @@ def fit_messages(engine, messages: list[dict], ctx: int, room: int) -> tuple[lis
     return fitted, total
 
 
-def with_first_call_note(history: list[dict]) -> list[dict]:
-    """仕事の文（最初の、道具の結果ではないユーザーの発話）の最後に、道具を呼ぶ一言を足した並びを返す。元の履歴は書き換えない。
+def with_call_note(history: list[dict]) -> list[dict]:
+    """その回にすることの一言を足した並びを返す。元の履歴は書き換えないので、画面と記録には出ない。
 
-    履歴に残さないので、画面と記録には出ない。毎回同じ場所に足すので、2 回目からも先頭からの一致は崩れない
-    （fit_messages が縮めるのは道具の結果だけで、仕事の文は切らない）。"""
+    道具の結果がまだ無い回は、仕事の文の最後に「まず道具を」を足す。結果が載ったら外し、いちばん新しい結果の後ろに
+    「答えられるなら答えを」を足す。「まず道具を」を残すと、3B は上限まで道具を呼び続け、答えを書かなかった（実走）。
+    外すと仕事の文から後ろは計算し直しになるが、長い system（働き方の文と道具の一覧）は先頭からの一致に残る。"""
+    if any(_is_result(m) for m in history):
+        last = history[-1]
+        if not _is_result(last):
+            return history
+        return [*history[:-1], {**last, "content": str(last.get("content") or "") + AFTER_RESULT_NOTE}]
     for i, message in enumerate(history):
         if message.get("role") == "user" and not _is_result(message):
             noted = {**message, "content": str(message.get("content") or "") + FIRST_CALL_NOTE}
@@ -681,7 +692,7 @@ class BuiltinProvider:
         engine = _engine(self.path, self.n_ctx, self.n_gpu_layers)
         _touch()
         ctx = _context_of(engine, self.n_ctx)
-        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *(with_first_call_note(history) if tools else history)]
+        messages = [{"role": "system", "content": system + tool_instructions(tools)}, *(with_call_note(history) if tools else history)]
         on_delta = getattr(self, "on_delta", None)
         finish = None
         roomy = False

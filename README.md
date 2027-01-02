@@ -196,7 +196,7 @@ company/mcp_http.py  MCP（Streamable HTTP）の口。AdaptiveAIStudio がここ
 company/aas.py       AdaptiveAIStudio をモデルとして使うプロバイダ
 company/gemini.py    Google AI Studio 連携。Gemini プロバイダと、Gemini 側に渡す会社の関数定義
 company/gemini_bridge.py  Gemini と会話して会社を操作するブリッジ
-company/tools.py     エージェントのツール。read_file / write_file / list_files / run_command
+company/tools.py     エージェントのツール。read_file / write_file / edit_file / list_files / run_command
 company/loop.py      ツール呼び出しループ。プロバイダ非依存
 company/runner.py    サイクルの組み立て、設定の永続化、実行中ランの管理
 company/notify.py    ランの終わりを Webhook（Slack / Discord）に1通知らせる
@@ -221,7 +221,7 @@ data/decisions/      review サイクルの記録
 data/runs.csv        役職ごとの実行の実績（ターン・トークン・終了理由）。review の共有コンテキストに直近分が載る
 ```
 
-実装系の役職（builder / cto / cmo）だけ `write_file` と `run_command` を持つ。確認系（ceo / cfo / ops）は
+実装系の役職（builder / cto / cmo）だけ `write_file`・`edit_file`・`run_command` を持つ。確認系（ceo / cfo / ops）は
 読み取りの道具のみ。報告と実行が同じ権限だと、自分の作業を自分で承認する構造になるため。
 
 ツールは全てリポジトリ内に閉じる。外のパスを指定するとエラーが返り、モデルはそれを見て別の手を打つ。

@@ -271,7 +271,7 @@ class WindowTest(EngineCase):
         self.assertIn("a.md の頭です。", results[0], "古い結果の頭を残していない")
         self.assertNotIn("a.md の終わりです。", results[0])
         self.assertIn("もう一度読んでください", results[0])
-        self.assertEqual(last[1]["content"], "a.md から e.md まで読んで" + local_llm.FIRST_CALL_NOTE, "指示の文を縮めた")
+        self.assertEqual(last[1]["content"], "a.md から e.md まで読んで", "指示の文を縮めた")
 
     def test_one_huge_result_is_clipped_to_what_is_left(self):
         """最後の結果 1 つが、空いている分より大きい。文脈の失敗にせず、入る所まで切り詰めて読ませる。渡された履歴は書き換えない。"""

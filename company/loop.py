@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .proc import POLL_SEC, current_stop
+from .proc import POLL_SEC, current_stop, result_limit
 from .providers import Provider, ProviderError, ToolCall, Turn
 from .tools import ToolFn, ToolSpec
 
@@ -42,6 +42,15 @@ class _Stopped(Exception):
 
 
 TOOL_STOP_GRACE = 15.0   # 推測の値。止めた道具の後始末（子の処理を止める）を待つ上限。kill_tree と後の待ちの合計に合わせる
+
+
+def _within(limit: int, fn: Callable[[dict[str, Any]], str], args: dict[str, Any]) -> str:
+    """結果の上限を道具に知らせて動かす。道具のスレッドの中で呼ぶ（別のスレッドで置いた値は見えない）。"""
+    token = result_limit.set(limit)
+    try:
+        return fn(args)
+    finally:
+        result_limit.reset(token)
 
 
 def _until_stopped(fn: Callable[[], Any], stop: threading.Event | None, grace: float = 0.0) -> Any:
@@ -331,7 +340,7 @@ def run_loop(
             else:
                 _, fn = entry
                 try:
-                    output = _until_stopped(lambda: fn(call.arguments), stop, TOOL_STOP_GRACE)
+                    output = _until_stopped(lambda: _within(result_chars, fn, call.arguments), stop, TOOL_STOP_GRACE)
                 except _Stopped:
                     return stopped(turn)
                 except (KeyError, TypeError) as exc:
